@@ -1,0 +1,46 @@
+import io,json,os,tempfile,unittest
+from unittest.mock import patch
+from urllib.error import HTTPError,URLError
+from concurrent.futures import ThreadPoolExecutor
+from pathlib import Path
+from app import lookup, valid_gtin
+CODE='4710268250975'
+BODY={'balance':4999,'product':{'barcode':CODE,'titles':{'en':'Example mouse','hu':'Példa egér'},'manufacturer':{'titles':{'en':'Example'}},'categories':[{'id':'1','titles':{'en':'Mice'}}]}}
+def response(body=BODY): return io.BytesIO(json.dumps(body).encode())
+class Tests(unittest.TestCase):
+    def setUp(self):
+        self.tmp=tempfile.TemporaryDirectory();self.addCleanup(self.tmp.cleanup)
+        self.env=patch.dict(os.environ,{'STOCKDESK_DB':str(Path(self.tmp.name)/'cache.sqlite3'),'EANDB_API_TOKEN':'test-jwt'},clear=True);self.env.start();self.addCleanup(self.env.stop)
+    def test_gtin(self):
+        for c in (CODE,'5397184119709','036000291452','96385074','00012345600012'):self.assertTrue(valid_gtin(c))
+        self.assertFalse(valid_gtin('123'))
+    def test_live_and_cache(self):
+        with patch('app.urlopen',return_value=response()) as req:
+            s,p=lookup(CODE);self.assertEqual(s,200);self.assertEqual(p['title'],'Példa egér');self.assertEqual(p['balance'],4999);self.assertEqual(p['source'],'live')
+            self.assertEqual(p['brand'],'Example');self.assertEqual(p['categories'][0]['title'],'Mice');self.assertEqual(req.call_args.args[0].full_url,'https://ean-db.com/api/v2/product/'+CODE);self.assertEqual(req.call_args.args[0].get_header('Authorization'),'Bearer test-jwt')
+            s,p=lookup('0'+CODE);self.assertEqual(s,200);self.assertEqual(p['source'],'cache');self.assertTrue(p['balance_is_last_known']);req.assert_called_once()
+        with patch('app.urlopen') as req: self.assertEqual(lookup(CODE)[1]['source'],'cache');req.assert_not_called()
+    def test_missing_token(self):
+        os.environ.pop('EANDB_API_TOKEN')
+        with patch('app.urlopen') as req:self.assertEqual(lookup(CODE)[0],503);req.assert_not_called()
+    def test_invalid(self):
+        with patch('app.urlopen') as req:self.assertEqual(lookup('123')[0],400);req.assert_not_called()
+    def test_not_found(self):
+        err=HTTPError('https://ean-db.com',404,'Not found',{},response({'error':{'code':404}}))
+        with patch('app.urlopen',side_effect=err): self.assertEqual(lookup(CODE)[0],404)
+        with patch('app.urlopen',return_value=response()): self.assertEqual(lookup(CODE)[0],200)
+    def test_auth(self):
+        err=HTTPError('https://ean-db.com',403,'Forbidden',{},response({'error':{'description':'JWT expired test-jwt'}}))
+        with patch('app.urlopen',side_effect=err):
+            s,p=lookup(CODE);self.assertEqual(s,403);self.assertNotIn('test-jwt',p['error']);self.assertIn('JWT expired',p['error'])
+    def test_missing_optional(self):
+        with patch('app.urlopen',return_value=response({'product':{'barcode':CODE,'titles':{'fr':'Souris'},'manufacturer':None,'categories':None}})):
+            s,p=lookup(CODE);self.assertEqual(s,200);self.assertEqual(p['title'],'Souris');self.assertIsNone(p['brand']);self.assertEqual(p['categories'],[])
+    def test_mismatch(self):
+        with patch('app.urlopen',return_value=response({'product':{'barcode':'5397184119709','titles':{'en':'Wrong'}}})): self.assertEqual(lookup(CODE)[0],502)
+    def test_network_failure(self):
+        with patch('app.urlopen',side_effect=URLError('offline')) as req:self.assertEqual(lookup(CODE)[0],502);req.assert_called_once()
+    def test_concurrent(self):
+        with patch('app.urlopen',return_value=response()) as req, ThreadPoolExecutor(max_workers=4) as pool:
+            results=list(pool.map(lookup,[CODE]*4));self.assertEqual([r[0] for r in results],[200]*4);self.assertEqual(sum(r[1]['source']=='live' for r in results),1);req.assert_called_once()
+if __name__=='__main__':unittest.main()
