@@ -23,7 +23,8 @@ Minimize time spent receiving stock. In receiving mode, every intentional scan a
 ## Milestones
 
 - M0.2: EAN-DB lookup, persistent SQLite cache, scanner queue, credit display. Live product retrieval demonstrated.
-- M1: Migrate cache into a permanent editable catalogue; Hungarian naming, local search, manual products and barcode aliases. Verify offline lookup after restart.
+- M1.1: Local catalogue search and persistent Hungarian name overrides on the existing SQLite database; initial offline vocabulary suggestions and .env configuration. Await local acceptance testing.
+- M1.2–M1.3: Improve Hungarian naming, add manual products and barcode aliases. Verify offline lookup after restart.
 - M2: Scan-driven receiving, internal SKU generation, transaction history, undo/reversal, safeguards against duplicate delivery of a scan event. Distinct lookup/receiving modes.
 - M3: Label printing, configurable label template, retry failed prints without doubling stock.
 - M4: Invoice import, matching supplier lines to product identities, quantities and cost batches; review uncertain matches.

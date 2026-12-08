@@ -3,7 +3,7 @@ from unittest.mock import patch
 from urllib.error import HTTPError,URLError
 from concurrent.futures import ThreadPoolExecutor
 from pathlib import Path
-from app import lookup, valid_gtin
+from app import lookup, valid_gtin, load_env, save_name, catalogue_search
 CODE='4710268250975'
 BODY={'balance':4999,'product':{'barcode':CODE,'titles':{'en':'Example mouse','hu':'Példa egér'},'manufacturer':{'titles':{'en':'Example'}},'categories':[{'id':'1','titles':{'en':'Mice'}}]}}
 def response(body=BODY): return io.BytesIO(json.dumps(body).encode())
@@ -43,4 +43,40 @@ class Tests(unittest.TestCase):
     def test_concurrent(self):
         with patch('app.urlopen',return_value=response()) as req, ThreadPoolExecutor(max_workers=4) as pool:
             results=list(pool.map(lookup,[CODE]*4));self.assertEqual([r[0] for r in results],[200]*4);self.assertEqual(sum(r[1]['source']=='live' for r in results),1);req.assert_called_once()
+    def test_dotenv(self):
+        p=Path(self.tmp.name)/'.env'
+        p.write_text('# example\nEANDB_API_TOKEN="file-token"\nSTOCKDESK_PORT=18787\nUNRELATED=ignored\n',encoding='utf-8-sig')
+        load_env(p)
+        self.assertEqual(os.environ['EANDB_API_TOKEN'],'test-jwt')
+        self.assertEqual(os.environ['STOCKDESK_PORT'],'18787')
+        self.assertNotIn('UNRELATED',os.environ)
+        os.environ.pop('EANDB_API_TOKEN');load_env(p)
+        self.assertEqual(os.environ['EANDB_API_TOKEN'],'file-token')
+    def test_edit_persists_without_lookup(self):
+        with patch('app.urlopen',return_value=response()) as req:
+            self.assertEqual(lookup(CODE)[1]['name_hu_state'],'provider')
+            s,p=save_name(CODE,'Saját magyar egér')
+            self.assertEqual(s,200);self.assertEqual(p['name_hu_state'],'approved')
+            s,p=lookup('0'+CODE)
+            self.assertEqual(p['title'],'Példa egér');self.assertEqual(p['name_hu'],'Saját magyar egér')
+            self.assertEqual(p['balance'],4999);req.assert_called_once()
+            s,p=catalogue_search('MAGYAR')
+            self.assertEqual(p['count'],1);self.assertEqual(p['items'][0]['name_hu'],'Saját magyar egér')
+            self.assertEqual(catalogue_search('missing')[1]['count'],0)
+    def test_old_cache_migration(self):
+        import sqlite3
+        with sqlite3.connect(os.environ['STOCKDESK_DB']) as db:
+            db.execute('CREATE TABLE products (gtin_key TEXT PRIMARY KEY, payload TEXT NOT NULL, fetched_at TEXT DEFAULT CURRENT_TIMESTAMP)')
+            db.execute('INSERT INTO products(gtin_key,payload) VALUES (?,?)',(CODE.zfill(14),json.dumps({'barcode':CODE,'title':'Genius Wired Mouse DX-110','brand':'Genius','provider':'EAN-DB','categories':[],'related_brands':[]})))
+        with patch('app.urlopen') as req:
+            s,p=lookup(CODE);self.assertEqual(s,200);self.assertEqual(p['name_hu'],'Genius vezetékes egér DX-110');self.assertEqual(p['name_hu_state'],'suggested')
+            self.assertEqual(save_name(CODE,'Genius DX-110 vezetékes egér')[0],200)
+            self.assertEqual(lookup(CODE)[1]['name_hu_state'],'approved');req.assert_not_called()
+    def test_name_validation(self):
+        with patch('app.urlopen') as req:
+            self.assertEqual(save_name(CODE,'')[0],400)
+            self.assertEqual(save_name(CODE,'Új egér')[0],404)
+            self.assertEqual(save_name('bad','egér')[0],400)
+            req.assert_not_called()
 if __name__=='__main__':unittest.main()
+
