@@ -11,6 +11,7 @@ import html as markup
 from labels import label_html
 import invoices
 import nav_xml
+import billingo
 
 ORIGIN = 'https://ean-db.com/api/v2/product/'
 PAGE = Path(__file__).with_name('index.html')
@@ -384,6 +385,31 @@ def invoice_api(path,data):
         return 400,{'error':'Érvénytelen számlaadat: '+str(e)[:200]}
     except (sqlite3.Error,OSError): return 500,{'error':'A számlaművelet sikertelen.'}
 
+def billingo_api(path,data):
+    try:
+        if path=='/api/billingo/status': return 200,{'configured':billingo.key_configured()}
+        if path=='/api/billingo/list':
+            result=billingo.list_spendings(data.get('page','1'),data.get('q',''))
+            with LOCK, closing(connect()) as db:
+                for item in result['items']:
+                    row=db.execute('SELECT invoice_id FROM billingo_imports WHERE organization_id=? AND spending_id=?',(item['organization_id'],item['id'])).fetchone()
+                    item['local_invoice_id']=row[0] if row else None
+            return 200,result
+        if path in ('/api/billingo/preview','/api/billingo/import'):
+            p=billingo.preview(data.get('id'))
+            if path=='/api/billingo/preview':
+                with LOCK, closing(connect()) as db:
+                    row=db.execute('SELECT invoice_id FROM billingo_imports WHERE organization_id=? AND spending_id=?',(p['organization_id'],p['id'])).fetchone()
+                    p['local_invoice_id']=row[0] if row else None
+                return 200,p
+            if data.get('fingerprint')!=p['fingerprint']: return 409,{'error':'A számla megváltozott. Kérj új előnézetet.'}
+            with LOCK, closing(connect()) as db, db:
+                db.execute('BEGIN IMMEDIATE')
+                return billingo.import_local(db,p,data.get('selection'),resolve_key)
+        return 404,{'error':'Not found'}
+    except (ValueError,TypeError,ArithmeticError) as e: return 400,{'error':str(e)[:250]}
+    except (sqlite3.Error,OSError): return 500,{'error':'Billingo művelet sikertelen.'}
+
 class Handler(BaseHTTPRequestHandler):
     def do_GET(self):
         parsed=urlsplit(self.path)
@@ -404,7 +430,8 @@ class Handler(BaseHTTPRequestHandler):
             except (KeyError,ValueError,IndexError): status,page=400,'Érvénytelen címke.'
             self.send_response(status);self.send_header('Content-Type','text/html; charset=utf-8');self.send_header('Cache-Control','no-store');self.end_headers();self.wfile.write((page if status==200 else markup.escape(page)).encode());return
         elif parsed.path in ('/api/invoices','/api/invoices/view','/api/prices/history','/api/pricing/policy'): status,data=invoice_api(parsed.path,{k:v[0] for k,v in parse_qs(parsed.query).items()})
-        elif parsed.path=='/health': status,data=200,{'status':'ok','version':'6.0.0','mode':'catalogue-receiving-labels-invoices','provider':'EAN-DB'}
+        elif parsed.path in ('/api/billingo/status','/api/billingo/list','/api/billingo/preview'): status,data=billingo_api(parsed.path,{k:v[0] for k,v in parse_qs(parsed.query).items()})
+        elif parsed.path=='/health': status,data=200,{'status':'ok','version':'6.1.0','mode':'catalogue-receiving-labels-invoices','provider':'EAN-DB'}
         else: status,data=404,{'error':'Not found'}
         self.send_json(status,data)
 
@@ -413,18 +440,19 @@ class Handler(BaseHTTPRequestHandler):
 
     def do_POST(self):
         path=urlsplit(self.path).path
-        if path not in ('/api/catalogue/name','/api/catalogue/create','/api/catalogue/details','/api/catalogue/alias','/api/receive','/api/undo','/api/labels/queue','/api/labels/finish','/api/invoices/import','/api/invoices/rematch','/api/invoices/link','/api/invoices/price','/api/pricing/save','/api/invoices/nav-preview'):
+        if path not in ('/api/catalogue/name','/api/catalogue/create','/api/catalogue/details','/api/catalogue/alias','/api/receive','/api/undo','/api/labels/queue','/api/labels/finish','/api/invoices/import','/api/invoices/rematch','/api/invoices/link','/api/invoices/price','/api/pricing/save','/api/invoices/nav-preview','/api/billingo/import'):
             return self.send_json(404,{'error':'Not found'})
         if self.headers.get_content_type()!='application/json':
             return self.send_json(415,{'error':'JSON required'})
         try:
             length=int(self.headers.get('Content-Length','0'))
-            if not 0<length<=(2100000 if path in ('/api/invoices/import','/api/invoices/nav-preview') else 4096): raise ValueError()
+            if not 0<length<=(2100000 if path in ('/api/invoices/import','/api/invoices/nav-preview','/api/billingo/import') else 4096): raise ValueError()
             data=json.loads(self.rfile.read(length))
             if not isinstance(data,dict): raise ValueError()
         except (ValueError,TypeError):
             return self.send_json(400,{'error':'Invalid request'})
-        if path=='/api/invoices/nav-preview':
+        if path=='/api/billingo/import': status,p=billingo_api(path,data)
+        elif path=='/api/invoices/nav-preview':
             try: status,p=200,nav_xml.preview(data.get('xml'))
             except ValueError as e: status,p=400,{'error':str(e)}
         elif path=='/api/catalogue/name': status,p=save_name(data.get('gtin'),data.get('name_hu'))
@@ -443,7 +471,7 @@ if __name__=='__main__':
 
     host=os.environ.get('STOCKDESK_HOST','127.0.0.1'); port=int(os.environ.get('STOCKDESK_PORT','18787'))
     server=ThreadingHTTPServer((host,port),Handler)
-    print(f'StockDesk M6.0: http://{host}:{port}',flush=True)
+    print(f'StockDesk M6.1: http://{host}:{port}',flush=True)
     try:
         server.serve_forever()
     except KeyboardInterrupt:

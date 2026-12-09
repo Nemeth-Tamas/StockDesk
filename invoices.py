@@ -26,6 +26,11 @@ def init(db):
         line_id INTEGER NOT NULL REFERENCES supplier_lines(id),
         net_unit TEXT NOT NULL, vat TEXT NOT NULL, approved_gross_huf INTEGER)""")
     db.execute('CREATE INDEX IF NOT EXISTS allocation_line ON receipt_allocations(line_id)')
+    db.execute("""CREATE TABLE IF NOT EXISTS billingo_imports(
+        organization_id INTEGER NOT NULL, spending_id INTEGER NOT NULL,
+        invoice_id INTEGER NOT NULL UNIQUE REFERENCES supplier_invoices(id),
+        fingerprint TEXT NOT NULL, selection_digest TEXT NOT NULL,
+        PRIMARY KEY(organization_id,spending_id))""")
     db.execute("""CREATE TABLE IF NOT EXISTS pricing_policies(
         scope TEXT PRIMARY KEY, enabled INTEGER NOT NULL CHECK(enabled IN (0,1)),
         markup TEXT NOT NULL, round_step INTEGER NOT NULL, sale_vat TEXT NOT NULL)""")

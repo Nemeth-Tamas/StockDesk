@@ -30,7 +30,7 @@ class Acceptance(unittest.TestCase):
             def check(label,condition):
                 self.assertTrue(condition,label);print('PASS '+label,flush=True)
             try:
-                check('UI and health',call('/')[0]==200 and call('/health')[1]['version']=='6.0.0')
+                check('UI and health',call('/')[0]==200 and call('/health')[1]['version']=='6.1.0')
                 status,p=call('/api/lookup?gtin='+code);sku=p['sku']
                 check('Live lookup',status==200 and p['source']=='live' and p['quantity']==0)
                 check('Canonical cache hit',call('/api/lookup?gtin=0'+code)[1]['source']=='cache' and provider.call_count==1)
@@ -92,6 +92,15 @@ class Acceptance(unittest.TestCase):
                 check('NAV XML preview',s==200 and p['rows'][0]['net_unit_huf']=='1000' and p['rows'][0]['quantity']==3)
                 check('NAV preview makes no invoice writes',len(call('/api/invoices')[1]['items'])==before)
                 check('NAV explicit import',call('/api/invoices/import',p)[0]==201)
+                from test_billingo import DETAIL
+                with patch('billingo.get_json',return_value=DETAIL):
+                    s,p=call('/api/billingo/preview?id=123')
+                    check('Billingo detail preview',s==200 and p['rows'][0]['net_unit_huf']=='1000')
+                    body={'id':123,'fingerprint':p['fingerprint'],'selection':[{'position':1,'code':code}]}
+                    s,p=call('/api/billingo/import',body)
+                    check('Billingo explicit import',s==201 and p['matched']==1)
+                    check('Billingo import replay',call('/api/billingo/import',body)[0]==200)
+                    check('Billingo import leaves stock unchanged',call('/api/invoices/view?id='+str(p['id']))[1]['received']==0)
                 check('Only one mocked external lookup',provider.call_count==1)
             finally: server.shutdown();server.server_close();thread.join(timeout=5)
 
