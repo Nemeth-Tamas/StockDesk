@@ -1,4 +1,4 @@
-# StockDesk M4.0 — Supplier invoices and pricing
+# StockDesk M4.1 — Invoice-linked receiving
 
 Scanner-first inventory project. Current milestone: editable catalogue and stock receiving.
 
@@ -53,3 +53,7 @@ Product corrections (brand, model, MPN, Hungarian category) remain separate from
 ## M4.0 supplier invoice and price preview
 
 Import HUF supplier invoices using UTF-8 semicolon CSV with exact header `code;name;quantity;net_unit_huf;vat_percent`. Quantities are positive integer units; costs are net unit values, not line totals; decimal comma or point accepted. Use actual VAT percentage and supplier invoice data. No PDF/OCR, Billingo or supplier-specific import yet. Exact local barcode/SKU first, then unique explicitly stored MPN; manual links and rematching available. No paid lookup or stock movement on import, matching, or pricing. A repeated supplier+invoice number with same contents is idempotent; conflicting content is rejected. Invoice line price confirmation records net cost, VAT, markup and gross price in immutable history; one approved price per line. New approved price becomes current; verify before applying older invoices. Default preview 15% markup, 1 Ft upward rounding, configurable per confirmation. Markup is not gross margin. Pricing uses Decimal, not floats. No accounting-grade invoice totals or stock cost lot assignment yet. Sample: `examples/invoice.csv`. Run the full suite with `python -W default -m unittest -v`.
+
+## M4.1 invoice-linked receiving
+
+Import and review an invoice, then select it in the scanner panel and enter Bevételezés mode. Each scan receives exactly one unit, allocates to the first outstanding matched line in invoice position order (including when different lines have different costs), snapshots its net unit cost, VAT and any already approved gross price, and queues one label in the same transaction. New products can be matched automatically to previously unmatched lines by exact local code or unique stored MPN. Unmatched products and excess units are rejected, with no stock or label change; a new catalogue lookup may still consume one credit. Select general receiving explicitly to receive without an invoice. No retroactive allocation of existing movements. Undo restores the original line capacity and cancels pending labels; historical allocation remains, and relinking an allocated line is blocked even after undo. Price approval remains explicit, not automatically changed by receiving. No sales cost depletion or inventory valuation yet. Use a disposable DB for manual UI tests; the automated suite simulates all invoice and stock operations without live credits.

@@ -30,7 +30,7 @@ class Acceptance(unittest.TestCase):
             def check(label,condition):
                 self.assertTrue(condition,label);print('PASS '+label,flush=True)
             try:
-                check('UI and health',call('/')[0]==200 and call('/health')[1]['version']=='4.0.0')
+                check('UI and health',call('/')[0]==200 and call('/health')[1]['version']=='4.1.0')
                 status,p=call('/api/lookup?gtin='+code);sku=p['sku']
                 check('Live lookup',status==200 and p['source']=='live' and p['quantity']==0)
                 check('Canonical cache hit',call('/api/lookup?gtin=0'+code)[1]['source']=='cache' and provider.call_count==1)
@@ -67,6 +67,17 @@ class Acceptance(unittest.TestCase):
                 check('Price replay safe',call('/api/invoices/price',{'line_id':lid,'markup':'15','step':10})[0]==200)
                 check('Catalogue price persists',call('/api/lookup?gtin='+sku)[1]['price']['gross_huf']==1470)
                 check('Price audit history',len(call('/api/prices/history?code='+sku)[1]['items'])==1)
+                allocation_event=str(uuid.uuid4())
+                s,p=call('/api/receive',{'code':sku,'event_id':allocation_event,'invoice_id':iid})
+                aid=p['movement_id']
+                check('Invoice receipt and cost snapshot',s==201 and p['allocation']['net_unit_huf']=='1000' and p['allocation']['approved_gross_huf']==1470 and p['allocation']['received']==1)
+                check('Invoice receipt replay',call('/api/receive',{'code':sku,'event_id':allocation_event,'invoice_id':iid})[1]['allocation']['received']==1)
+                check('Invoice context replay conflict',call('/api/receive',{'code':sku,'event_id':allocation_event})[0]==409)
+                for _ in range(2): check('Invoice receipt remaining unit',call('/api/receive',{'code':code,'event_id':str(uuid.uuid4()),'invoice_id':iid})[0]==201)
+                check('Over-receipt prevented',call('/api/receive',{'code':code,'event_id':str(uuid.uuid4()),'invoice_id':iid})[0]==409)
+                check('Invoice progress',call('/api/invoices/view?id='+str(iid))[1]['received']==3)
+                check('Invoice undo releases allocation',call('/api/undo',{'movement_id':aid})[1]['allocation']['remaining']==1)
+                check('Invoice undo replay',call('/api/undo',{'movement_id':aid})[1]['allocation']['remaining']==1)
                 check('Only one mocked external lookup',provider.call_count==1)
             finally: server.shutdown();server.server_close();thread.join(timeout=5)
 

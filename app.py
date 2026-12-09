@@ -244,11 +244,12 @@ def movement_result(db,row,replayed=False):
     mid,event,key,delta,rev,created=row
     p=catalogue_product(db,key,json.loads(db.execute('SELECT payload FROM products WHERE gtin_key=?',(key,)).fetchone()[0]))
     undone=bool(db.execute('SELECT 1 FROM movements WHERE reversal_of=?',(mid,)).fetchone())
-    return {**p,'movement_id':mid,'event_id':event,'delta':delta,'reversal_of':rev,'created_at':created,'replayed':replayed,'undone':undone}
+    return {**p,'movement_id':mid,'event_id':event,'delta':delta,'reversal_of':rev,'created_at':created,'replayed':replayed,'undone':undone,'allocation':invoices.allocation(db,rev if rev is not None else mid)}
 
 MOVEMENT_FIELDS='id,event_id,gtin_key,delta,reversal_of,created_at'
 
-def receive(code,event):
+def receive(code,event,invoice_id=None):
+    if invoice_id is not None and (type(invoice_id) is not int or invoice_id<=0): return 400,{'error':'Érvénytelen számlaazonosító.'}
     if not valid_event(event) or not scan_code(code) or (code.isdigit() and len(code) in (8,12,13,14) and not valid_gtin(code)) or (code.isdigit() and len(code)<4):
         return 400,{'error':'Érvénytelen vonalkód vagy eseményazonosító.'}
     try:
@@ -257,8 +258,10 @@ def receive(code,event):
             key=resolve_key(db,code)
             row=db.execute('SELECT '+MOVEMENT_FIELDS+' FROM movements WHERE event_id=?',(event,)).fetchone()
             if row:
-                if row[2]!=key or row[3]!=1: return 409,{'error':'Az eseményazonosító már használatban van.'}
+                prior=invoices.allocation(db,row[0])
+                if row[2]!=key or row[3]!=1 or (prior['invoice_id'] if prior else None)!=invoice_id: return 409,{'error':'Az eseményazonosító már használatban van.'}
                 return 200,movement_result(db,row,True)
+            if invoice_id is not None and not db.execute('SELECT 1 FROM supplier_invoices WHERE id=?',(invoice_id,)).fetchone(): return 404,{'error':'A kiválasztott számla nem található.'}
         status,p=lookup(code)
         if status!=200: return status,p
         with LOCK, closing(connect()) as db, db:
@@ -266,9 +269,15 @@ def receive(code,event):
             key=resolve_key(db,p['sku'])
             row=db.execute('SELECT '+MOVEMENT_FIELDS+' FROM movements WHERE event_id=?',(event,)).fetchone()
             if row:
-                if row[2]!=key or row[3]!=1: return 409,{'error':'Az eseményazonosító már használatban van.'}
+                prior=invoices.allocation(db,row[0])
+                if row[2]!=key or row[3]!=1 or (prior['invoice_id'] if prior else None)!=invoice_id: return 409,{'error':'Az eseményazonosító már használatban van.'}
                 return 200,movement_result(db,row,True)
+            line=None
+            if invoice_id is not None:
+                status,line=invoices.choose_line(db,invoice_id,key,resolve_key)
+                if status!=200: return status,line
             mid=db.execute('INSERT INTO movements(event_id,gtin_key,delta) VALUES (?,?,1)',(event,key)).lastrowid
+            if line is not None: invoices.allocate(db,mid,line)
             db.execute('INSERT INTO label_jobs(gtin_key,movement_id) VALUES (?,?)',(key,mid))
             row=db.execute('SELECT '+MOVEMENT_FIELDS+' FROM movements WHERE id=?',(mid,)).fetchone()
             return 201,{**movement_result(db,row),'source':p['source'],'balance':p['balance'],'balance_is_last_known':p['balance_is_last_known'],'elapsed_ms':p['elapsed_ms'],'scanned_gtin':code}
@@ -387,7 +396,7 @@ class Handler(BaseHTTPRequestHandler):
             except (KeyError,ValueError,IndexError): status,page=400,'Érvénytelen címke.'
             self.send_response(status);self.send_header('Content-Type','text/html; charset=utf-8');self.send_header('Cache-Control','no-store');self.end_headers();self.wfile.write((page if status==200 else markup.escape(page)).encode());return
         elif parsed.path in ('/api/invoices','/api/invoices/view','/api/prices/history'): status,data=invoice_api(parsed.path,{k:v[0] for k,v in parse_qs(parsed.query).items()})
-        elif parsed.path=='/health': status,data=200,{'status':'ok','version':'4.0.0','mode':'catalogue-receiving-labels-invoices','provider':'EAN-DB'}
+        elif parsed.path=='/health': status,data=200,{'status':'ok','version':'4.1.0','mode':'catalogue-receiving-labels-invoices','provider':'EAN-DB'}
         else: status,data=404,{'error':'Not found'}
         self.send_json(status,data)
 
@@ -409,7 +418,7 @@ class Handler(BaseHTTPRequestHandler):
             return self.send_json(400,{'error':'Invalid request'})
         if path=='/api/catalogue/name': status,p=save_name(data.get('gtin'),data.get('name_hu'))
         elif path=='/api/catalogue/create': status,p=create_product(data.get('gtin'),data.get('name_hu'),data.get('brand',''))
-        elif path=='/api/receive': status,p=receive(data.get('code'),data.get('event_id'))
+        elif path=='/api/receive': status,p=receive(data.get('code'),data.get('event_id'),data.get('invoice_id'))
         elif path=='/api/undo': status,p=undo_movement(data.get('movement_id'))
         elif path=='/api/catalogue/details': status,p=save_details(data.get('code'),data.get('brand'),data.get('model'),data.get('mpn'),data.get('category'))
         elif path=='/api/catalogue/alias': status,p=add_alias(data.get('code'),data.get('alias'))
@@ -423,7 +432,7 @@ if __name__=='__main__':
 
     host=os.environ.get('STOCKDESK_HOST','127.0.0.1'); port=int(os.environ.get('STOCKDESK_PORT','18787'))
     server=ThreadingHTTPServer((host,port),Handler)
-    print(f'StockDesk M4.0: http://{host}:{port}',flush=True)
+    print(f'StockDesk M4.1: http://{host}:{port}',flush=True)
     try:
         server.serve_forever()
     except KeyboardInterrupt:

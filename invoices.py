@@ -21,6 +21,48 @@ def init(db):
         round_step INTEGER NOT NULL, gross_huf INTEGER NOT NULL,
         created_at TEXT DEFAULT CURRENT_TIMESTAMP)""")
     db.execute('CREATE INDEX IF NOT EXISTS price_product ON price_history(gtin_key,id)')
+    db.execute("""CREATE TABLE IF NOT EXISTS receipt_allocations(
+        movement_id INTEGER PRIMARY KEY REFERENCES movements(id),
+        line_id INTEGER NOT NULL REFERENCES supplier_lines(id),
+        net_unit TEXT NOT NULL, vat TEXT NOT NULL, approved_gross_huf INTEGER)""")
+    db.execute('CREATE INDEX IF NOT EXISTS allocation_line ON receipt_allocations(line_id)')
+
+def received_count(db,lid):
+    return db.execute("""SELECT COUNT(*) FROM receipt_allocations a
+        WHERE a.line_id=? AND NOT EXISTS
+        (SELECT 1 FROM movements m WHERE m.reversal_of=a.movement_id)""",(lid,)).fetchone()[0]
+
+def allocation(db,mid):
+    row=db.execute("""SELECT a.line_id,l.invoice_id,i.supplier,i.number,l.position,a.net_unit,a.vat,a.approved_gross_huf
+        FROM receipt_allocations a JOIN supplier_lines l ON l.id=a.line_id
+        JOIN supplier_invoices i ON i.id=l.invoice_id WHERE a.movement_id=?""",(mid,)).fetchone()
+    if not row: return None
+    p=dict(zip(('line_id','invoice_id','supplier','invoice_number','position','net_unit_huf','vat_percent','approved_gross_huf'),row))
+    p['received']=received_count(db,p['line_id'])
+    p['expected']=db.execute('SELECT quantity FROM supplier_lines WHERE id=?',(p['line_id'],)).fetchone()[0]
+    p['remaining']=p['expected']-p['received']
+    return p
+
+def choose_line(db,iid,key,resolve):
+    if not db.execute('SELECT 1 FROM supplier_invoices WHERE id=?',(iid,)).fetchone():
+        return 404,{'error':'A kiválasztott számla nem található.'}
+    # Reconsider unmatched rows only. Newly discovered products can be linked
+    # by exact barcode/alias or unique MPN. Never change an existing match.
+    for lid,code in db.execute('SELECT id,code FROM supplier_lines WHERE invoice_id=? AND gtin_key IS NULL ORDER BY position',(iid,)).fetchall():
+        candidate,method=match_line(db,code,resolve)
+        if candidate==key:
+            db.execute('UPDATE supplier_lines SET gtin_key=?,match_method=? WHERE id=?',(key,method,lid))
+    rows=db.execute('SELECT id,quantity,net_unit,vat FROM supplier_lines WHERE invoice_id=? AND gtin_key=? ORDER BY position',(iid,key)).fetchall()
+    if not rows: return 409,{'error':'A termék nincs ehhez a számlához párosítva. Ellenőrizd a számlasorokat.'}
+    for lid,qty,net,vat in rows:
+        if received_count(db,lid)<qty:
+            price=db.execute('SELECT gross_huf FROM price_history WHERE line_id=?',(lid,)).fetchone()
+            return 200,(lid,net,vat,price[0] if price else None)
+    return 409,{'error':'A számlán szereplő teljes mennyiség már beérkezett. Nincs új készletmozgás.'}
+
+def allocate(db,mid,line):
+    db.execute('INSERT INTO receipt_allocations(movement_id,line_id,net_unit,vat,approved_gross_huf) VALUES (?,?,?,?,?)',(mid,*line))
+
 
 def decimal_value(value, maximum, scale=4):
     if not isinstance(value,(str,int)) or isinstance(value,bool): raise ValueError('Érvénytelen szám.')
@@ -74,6 +116,11 @@ def view(db,iid,markup='15',step=1):
         LEFT JOIN price_history h ON h.line_id=l.id WHERE l.invoice_id=? ORDER BY l.position""",(iid,)):
         lid,pos,code,name,qty,net,vat,key,method,pid,applied,applied_markup,applied_step=row
         data['lines'].append(dict(id=lid,position=pos,code=code,name=name,quantity=qty,net_unit_huf=net,vat_percent=vat,sku=f'SD-{pid:06d}' if pid else None,match_method=method,suggested_gross_huf=calculate(net,vat,markup,step),applied_gross_huf=applied,applied_markup=applied_markup,applied_round_step=applied_step))
+    for l in data['lines']:
+        l['received']=received_count(db,l['id']);l['remaining']=l['quantity']-l['received']
+    data['expected']=sum(l['quantity'] for l in data['lines'])
+    data['received']=sum(l['received'] for l in data['lines'])
+    data['remaining']=data['expected']-data['received']
     data['matched']=sum(bool(l['sku']) for l in data['lines'])
     data['net_total_huf']=canonical(sum(Decimal(l['net_unit_huf'])*l['quantity'] for l in data['lines']))
     return data
@@ -105,7 +152,7 @@ def rematch(db,iid,resolve):
 def link(db,lid,code,resolve):
     row=db.execute('SELECT invoice_id FROM supplier_lines WHERE id=?',(lid,)).fetchone()
     if not row: return 404,{'error':'Nincs ilyen számlasor.'}
-    if db.execute('SELECT 1 FROM price_history WHERE line_id=?',(lid,)).fetchone(): return 409,{'error':'Az árazott sor nem kapcsolható át.'}
+    if db.execute('SELECT 1 FROM price_history WHERE line_id=?',(lid,)).fetchone() or db.execute('SELECT 1 FROM receipt_allocations WHERE line_id=?',(lid,)).fetchone(): return 409,{'error':'Az árazott vagy már bevételezett sor nem kapcsolható át.'}
     key=resolve(db,code)
     if not key or not db.execute('SELECT 1 FROM products WHERE gtin_key=?',(key,)).fetchone(): return 404,{'error':'A helyi termék nem található.'}
     db.execute("UPDATE supplier_lines SET gtin_key=?,match_method='manual' WHERE id=?",(key,lid))
@@ -130,7 +177,12 @@ def current_price(db,key):
     return dict(zip(('net_unit_huf','vat_percent','gross_huf','markup','round_step','line_id'),row)) if row else None
 
 def list_invoices(db):
-    return [{'id':r[0],'supplier':r[1],'number':r[2],'issued':r[3]} for r in db.execute('SELECT id,supplier,number,issued FROM supplier_invoices ORDER BY id DESC LIMIT 100')]
+    result=[]
+    for iid,supplier,number,issued in db.execute('SELECT id,supplier,number,issued FROM supplier_invoices ORDER BY id DESC LIMIT 100'):
+        rows=db.execute('SELECT id,quantity FROM supplier_lines WHERE invoice_id=?',(iid,)).fetchall()
+        expected=sum(q for _,q in rows);received=sum(received_count(db,lid) for lid,_ in rows)
+        result.append(dict(id=iid,supplier=supplier,number=number,issued=issued,expected=expected,received=received,remaining=expected-received))
+    return result
 
 def history(db,key):
     return [dict(zip(('id','net_unit_huf','vat_percent','gross_huf','markup','round_step','line_id','created_at'),r)) for r in db.execute('SELECT id,net_unit,vat,gross_huf,markup,round_step,line_id,created_at FROM price_history WHERE gtin_key=? ORDER BY id DESC LIMIT 100',(key,))]

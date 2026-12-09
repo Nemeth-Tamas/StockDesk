@@ -27,8 +27,9 @@ Minimize time spent receiving stock. In receiving mode, every intentional scan a
 - M2.0: Manual products with valid GTIN, persistent sequential SKUs, lookup by internal SKU, scan-driven receiving, append-only transaction history, reversal and event idempotency. Live scan demonstrated.
 - M3.0: Product detail overrides, barcode-less products, barcode aliases, persistent label jobs, Code 128 browser print preview, manual print confirmation and automated HTTP acceptance. Pending labels cancel on undo. 25/25 tests passed on Windows; physical printing not verified.
 - Future: richer Hungarian naming, direct printer integration and unattended printing after hardware configuration.
-- M4.0: Structured supplier CSV import, exact local matching, manual linking, rematching, gross price preview, explicit approval and price history. Await tests.
-- Remaining M4/M5: Native supplier/Billingo invoice ingestion, receiving-to-invoice allocations, cost lots, pricing policies and overrides.
+- M4.0: Structured supplier CSV import, exact local matching, manual linking, rematching, gross price preview, explicit approval and price history. 31/31 local tests passed; Windows and Ubuntu CI green after loopback HTTP fix.
+- M4.1: Invoice-scoped receiving with immutable unit-cost allocation, per-line progress, over-receipt rejection, replay safety, undo and automatic label queue. Await acceptance.
+- Remaining M4/M5: Native supplier/Billingo invoice ingestion, price policy automation, sales cost depletion and valuation.
 - M6: Billingo integration, subject to API capabilities and permissions; prevent duplicate exports.
 - M7: Sales, returns, adjustments, reconciliation and exports.
 - M8: Migration from existing inventory software, deployment, access control, backups, restore test.
