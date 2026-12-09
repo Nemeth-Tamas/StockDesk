@@ -39,7 +39,8 @@ Minimize time spent receiving stock. In receiving mode, every intentional scan a
 - M7.1: Per-product physical count, stale preview and idempotent audited reconciliation, FIFO losses, unknown-cost gains, full inventory CSV export. 88/88 tests and CI green.
 - M7.2: Opening stock cost lots for existing catalogue, guarded atomic migration, date-filtered sales and returns reports with CSV. 96/96 local tests passed and CI green.
 - Remaining M7: Full stocktake sessions, advanced reports and fiscal integration.
-- M8.0: Single-operator password hash, expiring sessions, request origin and Host checks, private HTTPS proxy configuration guard. Await acceptance.
-- Remaining M8: Docker deployment, backup/restore test, migration from existing software and production acceptance.
+- M8.0: Single-operator password hash, expiring sessions, request origin and Host checks, private HTTPS proxy configuration guard. M8.0.1 Windows response fix: 106/106 local tests and both CI platforms green.
+- M8.1: Non-root Docker packaging, private port, persistent volume and container CI smoke tests. Await CI and real HTTPS deployment verification.
+- Remaining M8: Backup/restore test, migration from existing software and production acceptance.
 
 Remaining M4/M5 work and M6–M8 are planned. No external lookup or translation credits should be spent by automated tests.

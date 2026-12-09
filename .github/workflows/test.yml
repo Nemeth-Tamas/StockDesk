@@ -15,3 +15,27 @@ jobs:
           python-version: '3.14'
       - run: python -m pip install -r requirements.txt
       - run: python -W default -m unittest -v
+
+  container:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.14'
+      - run: |
+          python - <<'PY'
+          from pathlib import Path
+          from security import make_hash
+          Path('.env.production').write_text('STOCKDESK_PASSWORD_HASH='+make_hash('container-test-password-123')+'\nSTOCKDESK_PUBLIC_ORIGIN=https://stockdesk.test\n',encoding='utf-8')
+          PY
+          sudo chown 10001:10001 .env.production
+          sudo chmod 600 .env.production
+      - run: docker compose --env-file /dev/null up -d --build --wait --wait-timeout 90
+      - run: python tests_container_smoke.py seed
+      - run: docker compose --env-file /dev/null up -d --force-recreate --wait --wait-timeout 90
+      - run: python tests_container_smoke.py verify
+      - if: failure()
+        run: docker compose --env-file /dev/null logs --no-color
+      - if: always()
+        run: docker compose --env-file /dev/null down -v
