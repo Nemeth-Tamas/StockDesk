@@ -36,7 +36,8 @@ Minimize time spent receiving stock. In receiving mode, every intentional scan a
 - M6.2: Explicit supplier-scoped description memory, remembered SKU suggestions, scan-and-confirm invoice matching and forget action. 72/72 tests passed locally and CI green.
 - Remaining M6: Correction workflow, optional direct NAV retrieval and Billingo exports.
 - M7.0: Local scanner stock-out, FIFO unit allocation, immutable cost and selling price snapshots, resellable returns, known-cost inventory valuation. 80/80 local tests passed and CI green.
-- M7.1: Per-product physical count, stale preview and idempotent audited reconciliation, FIFO losses, unknown-cost gains, full inventory CSV export. Await acceptance.
+- M7.1: Per-product physical count, stale preview and idempotent audited reconciliation, FIFO losses, unknown-cost gains, full inventory CSV export. 88/88 tests and CI green.
+- M7.2: Opening stock cost lots for existing catalogue, guarded atomic migration, date-filtered sales and returns reports with CSV. Await acceptance.
 - Remaining M7: Full stocktake sessions, advanced reports and fiscal integration.
 - M8: Migration from existing inventory software, deployment, access control, backups, restore test.
 

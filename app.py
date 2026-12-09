@@ -14,6 +14,8 @@ import nav_xml
 import billingo
 import sales
 import counts
+import opening
+import reports
 
 ORIGIN = 'https://ean-db.com/api/v2/product/'
 PAGE = Path(__file__).with_name('index.html')
@@ -124,6 +126,7 @@ def connect():
     invoices.init(db)
     sales.init(db)
     counts.init(db)
+    opening.init(db)
     db.commit()
     return db
 
@@ -250,7 +253,7 @@ def movement_result(db,row,replayed=False):
     mid,event,key,delta,rev,created=row
     p=catalogue_product(db,key,json.loads(db.execute('SELECT payload FROM products WHERE gtin_key=?',(key,)).fetchone()[0]))
     undone=bool(db.execute('SELECT 1 FROM movements WHERE reversal_of=?',(mid,)).fetchone())
-    return {**p,'movement_id':mid,'event_id':event,'delta':delta,'reversal_of':rev,'created_at':created,'replayed':replayed,'undone':undone,'sold':sales.receipt_sold(db,mid) if delta==1 else False,'count_protected':counts.protected(db,mid),'allocation':invoices.allocation(db,rev if rev is not None else mid)}
+    return {**p,'movement_id':mid,'event_id':event,'delta':delta,'reversal_of':rev,'created_at':created,'replayed':replayed,'undone':undone,'sold':sales.receipt_sold(db,mid) if delta==1 else False,'count_protected':counts.protected(db,mid) or bool(db.execute('SELECT 1 FROM opening_units WHERE receipt_id=?',(mid,)).fetchone()),'allocation':invoices.allocation(db,rev if rev is not None else mid)}
 
 MOVEMENT_FIELDS='id,event_id,gtin_key,delta,reversal_of,created_at'
 
@@ -262,6 +265,7 @@ def receive(code,event,invoice_id=None):
         # Check replay before touching the provider. Never hold LOCK across lookup().
         with LOCK, closing(connect()) as db:
             key=resolve_key(db,code)
+            if db.execute('SELECT 1 FROM opening_batches WHERE event_id=?',(event,)).fetchone(): return 409,{'error':'Az eseményazonosító már használatban van.'}
             if db.execute('SELECT 1 FROM stock_counts WHERE event_id=?',(event,)).fetchone(): return 409,{'error':'Az eseményazonosító már használatban van.'}
             if db.execute('SELECT 1 FROM stock_sales WHERE event_id=?',(event,)).fetchone(): return 409,{'error':'Az eseményazonosító már használatban van.'}
             row=db.execute('SELECT '+MOVEMENT_FIELDS+' FROM movements WHERE event_id=?',(event,)).fetchone()
@@ -275,6 +279,7 @@ def receive(code,event,invoice_id=None):
         with LOCK, closing(connect()) as db, db:
             db.execute('BEGIN IMMEDIATE')
             key=resolve_key(db,p['sku'])
+            if db.execute('SELECT 1 FROM opening_batches WHERE event_id=?',(event,)).fetchone(): return 409,{'error':'Az eseményazonosító már használatban van.'}
             if db.execute('SELECT 1 FROM stock_counts WHERE event_id=?',(event,)).fetchone(): return 409,{'error':'Az eseményazonosító már használatban van.'}
             if db.execute('SELECT 1 FROM stock_sales WHERE event_id=?',(event,)).fetchone(): return 409,{'error':'Az eseményazonosító már használatban van.'}
             row=db.execute('SELECT '+MOVEMENT_FIELDS+' FROM movements WHERE event_id=?',(event,)).fetchone()
@@ -302,6 +307,7 @@ def undo_movement(mid):
             if not row or row[3]!=1: return 404,{'error':'A bevételezés nem található.'}
             reversal=db.execute('SELECT '+MOVEMENT_FIELDS+' FROM movements WHERE reversal_of=?',(mid,)).fetchone()
             if reversal: return 200,movement_result(db,reversal,True)
+            if db.execute('SELECT 1 FROM opening_units WHERE receipt_id=?',(mid,)).fetchone(): return 409,{'error':'Nyitókészlet csak új leltárral korrigálható.'}
             if counts.protected(db,mid): return 409,{'error':'Leltári korrekcióhoz tartozó tétel. Új leltárral korrigálható.'}
             if sales.receipt_sold(db,mid): return 409,{'error':'A termék már eladva. Előbb az eladást vond vissza.'}
             new_id=db.execute('INSERT INTO movements(event_id,gtin_key,delta,reversal_of) VALUES (?,?,-1,?)',(str(uuid.uuid4()),row[2],mid)).lastrowid
@@ -322,6 +328,7 @@ def sell(code,event):
         with LOCK, closing(connect()) as db, db:
             db.execute('BEGIN IMMEDIATE')
             key=resolve_key(db,code)
+            if db.execute('SELECT 1 FROM opening_batches WHERE event_id=?',(event,)).fetchone(): return 409,{'error':'Az eseményazonosító már használatban van.'}
             if db.execute('SELECT 1 FROM stock_counts WHERE event_id=?',(event,)).fetchone(): return 409,{'error':'Az eseményazonosító már használatban van.'}
             if db.execute('SELECT 1 FROM movements WHERE event_id=?',(event,)).fetchone(): return 409,{'error':'Az eseményazonosító már használatban van.'}
             row=db.execute('SELECT id,gtin_key FROM stock_sales WHERE event_id=?',(event,)).fetchone()
@@ -380,11 +387,32 @@ def count_api(path,data):
                 return 200,{**p,'sku':product['sku'],'name':product['name_hu'] or product['title']}
             event=data.get('event_id')
             if not valid_event(event): return 400,{'error':'Érvénytelen eseményazonosító.'}
-            if db.execute('SELECT 1 FROM movements WHERE event_id=? UNION ALL SELECT 1 FROM stock_sales WHERE event_id=?',(event,event)).fetchone():
+            if db.execute('SELECT 1 FROM movements WHERE event_id=? UNION ALL SELECT 1 FROM stock_sales WHERE event_id=? UNION ALL SELECT 1 FROM opening_batches WHERE event_id=?',(event,event,event)).fetchone():
                 return 409,{'error':'Az eseményazonosító már használatban van.'}
             return counts.commit(db,key,data.get('counted'),data.get('reason'),data.get('snapshot'),event)
     except (ValueError,TypeError) as e: return 400,{'error':str(e)}
     except (sqlite3.Error,OSError): return 500,{'error':'Leltár művelet sikertelen.'}
+
+def opening_api(path,data):
+    try:
+        with LOCK, closing(connect()) as db, db:
+            db.execute('BEGIN IMMEDIATE')
+            if path=='/api/opening/preview': return 200,opening.preview(db,data.get('csv'),resolve_key)
+            event=data.get('event_id')
+            if not valid_event(event): return 400,{'error':'Érvénytelen eseményazonosító.'}
+            if db.execute('SELECT 1 FROM movements WHERE event_id=? UNION ALL SELECT 1 FROM stock_sales WHERE event_id=? UNION ALL SELECT 1 FROM stock_counts WHERE event_id=?',(event,event,event)).fetchone():
+                return 409,{'error':'Az eseményazonosító már használatban van.'}
+            return opening.commit(db,data.get('csv'),data.get('fingerprint'),data.get('reason'),event,resolve_key)
+    except (ValueError,TypeError,invoices.csv.Error) as e: return 400,{'error':str(e)}
+    except (sqlite3.Error,OSError): return 500,{'error':'Nyitókészlet import sikertelen.'}
+
+def sales_report(data,export=False):
+    try:
+        with LOCK, closing(connect()) as db:
+            p=reports.report(db,data.get('start'),data.get('end'))
+            return 200,reports.export(p) if export else p
+    except (ValueError,TypeError,OverflowError): return 400,{'error':'Érvénytelen dátumtartomány.'}
+    except (sqlite3.Error,OSError,KeyError): return 500,{'error':'Riport nem készíthető. Ellenőrizd az időzónaadatokat.'}
 
 def export_inventory():
     try:
@@ -526,6 +554,11 @@ class Handler(BaseHTTPRequestHandler):
         elif parsed.path=='/api/sales': status,data=sales_history()
         elif parsed.path=='/api/valuation': status,data=stock_valuation()
         elif parsed.path=='/api/counts': status,data=count_api(parsed.path,{})
+        elif parsed.path=='/api/reports/sales': status,data=sales_report({k:v[0] for k,v in parse_qs(parsed.query).items()})
+        elif parsed.path=='/export/sales.csv':
+            status,data=sales_report({k:v[0] for k,v in parse_qs(parsed.query).items()},True)
+            if status!=200: return self.send_json(status,data)
+            self.send_response(200);self.send_header('Content-Type','text/csv; charset=utf-8');self.send_header('Content-Disposition','attachment; filename="stockdesk-sales.csv"');self.send_header('Cache-Control','no-store');self.end_headers();self.wfile.write(data.encode('utf-8'));return
         elif parsed.path=='/export/inventory.csv':
             status,data=export_inventory()
             if status!=200: return self.send_json(status,data)
@@ -539,7 +572,7 @@ class Handler(BaseHTTPRequestHandler):
             self.send_response(status);self.send_header('Content-Type','text/html; charset=utf-8');self.send_header('Cache-Control','no-store');self.end_headers();self.wfile.write((page if status==200 else markup.escape(page)).encode());return
         elif parsed.path in ('/api/invoices','/api/invoices/view','/api/prices/history','/api/pricing/policy'): status,data=invoice_api(parsed.path,{k:v[0] for k,v in parse_qs(parsed.query).items()})
         elif parsed.path in ('/api/billingo/status','/api/billingo/list','/api/billingo/preview'): status,data=billingo_api(parsed.path,{k:v[0] for k,v in parse_qs(parsed.query).items()})
-        elif parsed.path=='/health': status,data=200,{'status':'ok','version':'7.1.0','mode':'catalogue-receiving-labels-invoices','provider':'EAN-DB'}
+        elif parsed.path=='/health': status,data=200,{'status':'ok','version':'7.2.0','mode':'catalogue-receiving-labels-invoices','provider':'EAN-DB'}
         else: status,data=404,{'error':'Not found'}
         self.send_json(status,data)
 
@@ -548,13 +581,13 @@ class Handler(BaseHTTPRequestHandler):
 
     def do_POST(self):
         path=urlsplit(self.path).path
-        if path not in ('/api/catalogue/name','/api/catalogue/create','/api/catalogue/details','/api/catalogue/alias','/api/receive','/api/undo','/api/labels/queue','/api/labels/finish','/api/invoices/import','/api/invoices/rematch','/api/invoices/link','/api/invoices/price','/api/pricing/save','/api/invoices/nav-preview','/api/billingo/import','/api/invoices/forget-memory','/api/sell','/api/sales/return','/api/counts/preview','/api/counts/commit'):
+        if path not in ('/api/catalogue/name','/api/catalogue/create','/api/catalogue/details','/api/catalogue/alias','/api/receive','/api/undo','/api/labels/queue','/api/labels/finish','/api/invoices/import','/api/invoices/rematch','/api/invoices/link','/api/invoices/price','/api/pricing/save','/api/invoices/nav-preview','/api/billingo/import','/api/invoices/forget-memory','/api/sell','/api/sales/return','/api/counts/preview','/api/counts/commit','/api/opening/preview','/api/opening/commit'):
             return self.send_json(404,{'error':'Not found'})
         if self.headers.get_content_type()!='application/json':
             return self.send_json(415,{'error':'JSON required'})
         try:
             length=int(self.headers.get('Content-Length','0'))
-            if not 0<length<=(2100000 if path in ('/api/invoices/import','/api/invoices/nav-preview','/api/billingo/import') else 4096): raise ValueError()
+            if not 0<length<=(2100000 if path in ('/api/invoices/import','/api/invoices/nav-preview','/api/billingo/import','/api/opening/preview','/api/opening/commit') else 4096): raise ValueError()
             data=json.loads(self.rfile.read(length))
             if not isinstance(data,dict): raise ValueError()
         except (ValueError,TypeError):
@@ -567,6 +600,7 @@ class Handler(BaseHTTPRequestHandler):
         elif path=='/api/catalogue/create': status,p=create_product(data.get('gtin'),data.get('name_hu'),data.get('brand',''))
         elif path=='/api/receive': status,p=receive(data.get('code'),data.get('event_id'),data.get('invoice_id'))
         elif path=='/api/undo': status,p=undo_movement(data.get('movement_id'))
+        elif path in ('/api/opening/preview','/api/opening/commit'): status,p=opening_api(path,data)
         elif path in ('/api/counts/preview','/api/counts/commit'): status,p=count_api(path,data)
         elif path=='/api/sell': status,p=sell(data.get('code'),data.get('event_id'))
         elif path=='/api/sales/return': status,p=return_sale(data.get('sale_id'))
@@ -582,7 +616,7 @@ if __name__=='__main__':
 
     host=os.environ.get('STOCKDESK_HOST','127.0.0.1'); port=int(os.environ.get('STOCKDESK_PORT','18787'))
     server=ThreadingHTTPServer((host,port),Handler)
-    print(f'StockDesk M7.1: http://{host}:{port}',flush=True)
+    print(f'StockDesk M7.2: http://{host}:{port}',flush=True)
     try:
         server.serve_forever()
     except KeyboardInterrupt:

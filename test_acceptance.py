@@ -30,7 +30,7 @@ class Acceptance(unittest.TestCase):
             def check(label,condition):
                 self.assertTrue(condition,label);print('PASS '+label,flush=True)
             try:
-                check('UI and health',call('/')[0]==200 and call('/health')[1]['version']=='7.1.0')
+                check('UI and health',call('/')[0]==200 and call('/health')[1]['version']=='7.2.0')
                 status,p=call('/api/lookup?gtin='+code);sku=p['sku']
                 check('Live lookup',status==200 and p['source']=='live' and p['quantity']==0)
                 check('Canonical cache hit',call('/api/lookup?gtin=0'+code)[1]['source']=='cache' and provider.call_count==1)
@@ -130,6 +130,19 @@ class Acceptance(unittest.TestCase):
                 check('Count adjustment',call('/api/counts/commit',body)[0]==201)
                 check('Count replay safe',call('/api/counts/commit',body)[0]==200 and call('/api/lookup?gtin='+sku)[1]['quantity']==before+2)
                 check('Inventory CSV export',call('/export/inventory.csv')[0]==200 and sku in call('/export/inventory.csv')[1])
+                _,fresh=call('/api/catalogue/create',{'gtin':'','name_hu':'Nyitó teszt'})
+                raw='code;quantity;net_unit_huf\n'+fresh['sku']+';2;500'
+                s,p=call('/api/opening/preview',{'csv':raw})
+                check('Opening preview',s==200 and p['known_net_value_huf']=='1000')
+                body={'csv':raw,'fingerprint':p['fingerprint'],'reason':'Teszt migráció','event_id':str(uuid.uuid4())}
+                check('Opening import',call('/api/opening/commit',body)[0]==201)
+                check('Opening replay safe',call('/api/opening/commit',body)[0]==200)
+                s,p=call('/api/sell',{'code':fresh['sku'],'event_id':str(uuid.uuid4())})
+                check('Opening FIFO cost',s==201 and p['net_cost_huf']=='500')
+                from datetime import date,timedelta
+                today=date.today();q='?start='+str(today-timedelta(days=1))+'&end='+str(today+timedelta(days=1))
+                check('Sales report',call('/api/reports/sales'+q)[1]['sales']>=2)
+                check('Sales CSV',call('/export/sales.csv'+q)[0]==200)
                 check('Only one mocked external lookup',provider.call_count==1)
             finally: server.shutdown();server.server_close();thread.join(timeout=5)
 

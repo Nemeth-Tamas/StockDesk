@@ -22,13 +22,13 @@ def receipt_sold(db,mid):
     return bool(db.execute('SELECT 1 FROM active_sales WHERE receipt_id=?',(mid,)).fetchone())
 
 def available_sql():
-    return """FROM movements m LEFT JOIN receipt_allocations a ON a.movement_id=m.id
+    return """FROM movements m LEFT JOIN receipt_allocations a ON a.movement_id=m.id LEFT JOIN opening_units o ON o.receipt_id=m.id
         WHERE m.delta=1 AND NOT EXISTS(SELECT 1 FROM movements r WHERE r.reversal_of=m.id)
         AND NOT EXISTS(SELECT 1 FROM active_sales s WHERE s.receipt_id=m.id)
         AND NOT EXISTS(SELECT 1 FROM count_losses l WHERE l.receipt_id=m.id)"""
 
 def next_receipt(db,key):
-    return db.execute('SELECT m.id,a.net_unit '+available_sql()+' AND m.gtin_key=? ORDER BY m.id LIMIT 1',(key,)).fetchone()
+    return db.execute('SELECT m.id,COALESCE(a.net_unit,o.net_unit) '+available_sql()+' AND m.gtin_key=? ORDER BY m.id LIMIT 1',(key,)).fetchone()
 
 def sell(db,key,event):
     receipt=next_receipt(db,key)
@@ -60,7 +60,7 @@ def return_sale(db,sid):
 
 def valuation(db):
     by_key={}
-    for key,cost in db.execute('SELECT m.gtin_key,a.net_unit '+available_sql()+' ORDER BY m.gtin_key,m.id'):
+    for key,cost in db.execute('SELECT m.gtin_key,COALESCE(a.net_unit,o.net_unit) '+available_sql()+' ORDER BY m.gtin_key,m.id'):
         p=by_key.setdefault(key,{'quantity':0,'known_cost_quantity':0,'unknown_cost_quantity':0,'known_net_value':Decimal(0)})
         p['quantity']+=1
         if cost is None: p['unknown_cost_quantity']+=1
