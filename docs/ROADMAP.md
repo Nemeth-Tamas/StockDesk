@@ -33,9 +33,10 @@ Minimize time spent receiving stock. In receiving mode, every intentional scan a
 - Remaining M4/M5: Native supplier/Billingo invoice ingestion, price corrections and sales cost depletion/valuation.
 - M6.0: Native NAV 3.0 InvoiceData XML preview (conservative HUF subset) and read-only Billingo spending capability probe; 56/56 local tests and both CI platforms passed. Live probe confirmed spending detail items.
 - M6.1: Billingo incoming invoice search, preview, selected-line import, fingerprint and source-ID deduplication. 65/65 local tests and both CI platforms passed; live import verification pending.
-- M6.2: Explicit supplier-scoped description memory, remembered SKU suggestions, scan-and-confirm invoice matching and forget action. Await acceptance.
+- M6.2: Explicit supplier-scoped description memory, remembered SKU suggestions, scan-and-confirm invoice matching and forget action. 72/72 tests passed locally and CI green.
 - Remaining M6: Correction workflow, optional direct NAV retrieval and Billingo exports.
-- M7: Sales, returns, adjustments, reconciliation and exports.
+- M7.0: Local scanner stock-out, FIFO unit allocation, immutable cost and selling price snapshots, resellable returns, known-cost inventory valuation. Await acceptance.
+- Remaining M7: Adjustments, reconciliation, exports and fiscal integration.
 - M8: Migration from existing inventory software, deployment, access control, backups, restore test.
 
 Remaining M4/M5 work and M6–M8 are planned. No external lookup or translation credits should be spent by automated tests.

@@ -30,7 +30,7 @@ class Acceptance(unittest.TestCase):
             def check(label,condition):
                 self.assertTrue(condition,label);print('PASS '+label,flush=True)
             try:
-                check('UI and health',call('/')[0]==200 and call('/health')[1]['version']=='6.2.0')
+                check('UI and health',call('/')[0]==200 and call('/health')[1]['version']=='7.0.0')
                 status,p=call('/api/lookup?gtin='+code);sku=p['sku']
                 check('Live lookup',status==200 and p['source']=='live' and p['quantity']==0)
                 check('Canonical cache hit',call('/api/lookup?gtin=0'+code)[1]['source']=='cache' and provider.call_count==1)
@@ -113,6 +113,17 @@ class Acceptance(unittest.TestCase):
                 with patch('billingo.get_json',return_value=detail):
                     s,p=call('/api/billingo/preview?id=125')
                     check('Next invoice suggests remembered product',s==200 and p['rows'][0]['memory_suggestion']['sku']==sku)
+                before=call('/api/lookup?gtin='+sku)[1]['quantity']
+                sale_event=str(uuid.uuid4())
+                s,p=call('/api/sell',{'code':sku,'event_id':sale_event})
+                sid=p['sale_id'];receipt=p['receipt_id']
+                check('Stock out FIFO',s==201 and p['quantity']==before-1 and p['net_cost_huf'] is None)
+                check('Sale replay safe',call('/api/sell',{'code':code,'event_id':sale_event})[1]['quantity']==before-1)
+                check('Sold receipt cannot be undone',call('/api/undo',{'movement_id':receipt})[0]==409)
+                check('Valuation reflects sale',call('/api/valuation')[1]['quantity']==before-1)
+                check('Return restores original unit',call('/api/sales/return',{'sale_id':sid})[1]['quantity']==before)
+                check('Return replay safe',call('/api/sales/return',{'sale_id':sid})[1]['quantity']==before)
+                check('Sale history retained',call('/api/sales')[1]['items'][0]['returned'])
                 check('Only one mocked external lookup',provider.call_count==1)
             finally: server.shutdown();server.server_close();thread.join(timeout=5)
 
