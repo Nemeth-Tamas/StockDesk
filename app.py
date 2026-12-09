@@ -16,6 +16,7 @@ import sales
 import counts
 import opening
 import reports
+import security
 
 ORIGIN = 'https://ean-db.com/api/v2/product/'
 PAGE = Path(__file__).with_name('index.html')
@@ -26,7 +27,7 @@ def load_env(path=None):
     """Read local configuration; explicitly set environment variables win."""
     path = Path(path) if path is not None else Path(__file__).with_name('.env')
     if not path.exists(): return
-    allowed = {'EANDB_API_TOKEN','STOCKDESK_PORT','STOCKDESK_HOST','STOCKDESK_DB','BILLINGO_API_KEY'}
+    allowed = {'EANDB_API_TOKEN','STOCKDESK_PORT','STOCKDESK_HOST','STOCKDESK_DB','BILLINGO_API_KEY','STOCKDESK_PASSWORD_HASH','STOCKDESK_PUBLIC_ORIGIN','STOCKDESK_PROXY_MODE'}
     for line in path.read_text(encoding='utf-8-sig').splitlines():
         line = line.strip()
         if not line or line.startswith('#') or '=' not in line: continue
@@ -540,8 +541,42 @@ def billingo_api(path,data):
     except (sqlite3.Error,OSError): return 500,{'error':'Billingo művelet sikertelen.'}
 
 class Handler(BaseHTTPRequestHandler):
+    def config(self):
+        # Main constructs a validated configuration before accepting requests.
+        # Test servers without a configuration are restricted to loopback.
+        cfg=getattr(self.server,'security',None)
+        if cfg is None:
+            cfg=security.Config(self.server.server_address[0],self.server.server_port,{})
+        return cfg
+
+    def end_headers(self):
+        self.send_header('X-Content-Type-Options','nosniff')
+        self.send_header('X-Frame-Options','DENY')
+        self.send_header('Referrer-Policy','no-referrer')
+        self.send_header('Content-Security-Policy',"default-src 'none'; script-src 'self' 'unsafe-inline'; style-src 'self' 'unsafe-inline'; img-src 'self' data:; connect-src 'self'; form-action 'self'; frame-ancestors 'none'; base-uri 'none'")
+        super().end_headers()
+
+    def log_message(self,format,*args):
+        # Do not log request query strings, which contain business identifiers.
+        if format=='"%s" %s %s' and len(args)==3:
+            method=str(args[0]).split(' ',1)[0]
+            super().log_message('%s %s',method,args[1])
+        else: super().log_message(format,*args)
+
+    def guard(self,method,path):
+        cfg=self.config()
+        if not cfg.request_allowed(self.headers,method,path):
+            self.send_json(403,{'error':'Tiltott kérés vagy hibás Host/Origin.'});return False
+        if path in ('/health','/favicon.ico') or (method=='POST' and path=='/api/session/login'): return True
+        if cfg.authenticated(self.headers): return True
+        if method=='GET' and path=='/':
+            self.send_response(200);self.send_header('Content-Type','text/html; charset=utf-8');self.send_header('Cache-Control','no-store');self.end_headers();self.wfile.write(security.LOGIN_PAGE.encode('utf-8'));return False
+        self.send_json(401,{'error':'Bejelentkezés szükséges. Nyisd meg a StockDesket egy másik lapon, jelentkezz be, majd próbáld újra.'});return False
+
     def do_GET(self):
         parsed=urlsplit(self.path)
+        if not self.guard('GET',parsed.path): return
+        if parsed.path=='/api/session': return self.send_json(200,{'enabled':self.config().enabled})
         if parsed.path=='/':
             self.send_response(200); self.send_header('Content-Type','text/html; charset=utf-8'); self.send_header('Cache-Control','no-store'); self.end_headers(); self.wfile.write(PAGE.read_bytes()); return
         if parsed.path=='/favicon.ico':
@@ -572,16 +607,19 @@ class Handler(BaseHTTPRequestHandler):
             self.send_response(status);self.send_header('Content-Type','text/html; charset=utf-8');self.send_header('Cache-Control','no-store');self.end_headers();self.wfile.write((page if status==200 else markup.escape(page)).encode());return
         elif parsed.path in ('/api/invoices','/api/invoices/view','/api/prices/history','/api/pricing/policy'): status,data=invoice_api(parsed.path,{k:v[0] for k,v in parse_qs(parsed.query).items()})
         elif parsed.path in ('/api/billingo/status','/api/billingo/list','/api/billingo/preview'): status,data=billingo_api(parsed.path,{k:v[0] for k,v in parse_qs(parsed.query).items()})
-        elif parsed.path=='/health': status,data=200,{'status':'ok','version':'7.2.0','mode':'catalogue-receiving-labels-invoices','provider':'EAN-DB'}
+        elif parsed.path=='/health': status,data=200,{'status':'ok','version':'8.0.0','mode':'catalogue-receiving-labels-invoices','provider':'EAN-DB'}
         else: status,data=404,{'error':'Not found'}
         self.send_json(status,data)
 
-    def send_json(self,status,data):
-        self.send_response(status); self.send_header('Content-Type','application/json; charset=utf-8'); self.send_header('Cache-Control','no-store'); self.end_headers(); self.wfile.write(json.dumps(data,ensure_ascii=False).encode())
+    def send_json(self,status,data,cookie=None):
+        self.send_response(status); self.send_header('Content-Type','application/json; charset=utf-8'); self.send_header('Cache-Control','no-store')
+        if cookie is not None: self.send_header('Set-Cookie',cookie)
+        self.end_headers(); self.wfile.write(json.dumps(data,ensure_ascii=False).encode())
 
     def do_POST(self):
         path=urlsplit(self.path).path
-        if path not in ('/api/catalogue/name','/api/catalogue/create','/api/catalogue/details','/api/catalogue/alias','/api/receive','/api/undo','/api/labels/queue','/api/labels/finish','/api/invoices/import','/api/invoices/rematch','/api/invoices/link','/api/invoices/price','/api/pricing/save','/api/invoices/nav-preview','/api/billingo/import','/api/invoices/forget-memory','/api/sell','/api/sales/return','/api/counts/preview','/api/counts/commit','/api/opening/preview','/api/opening/commit'):
+        if not self.guard('POST',path): return
+        if path not in ('/api/session/login','/api/session/logout','/api/catalogue/name','/api/catalogue/create','/api/catalogue/details','/api/catalogue/alias','/api/receive','/api/undo','/api/labels/queue','/api/labels/finish','/api/invoices/import','/api/invoices/rematch','/api/invoices/link','/api/invoices/price','/api/pricing/save','/api/invoices/nav-preview','/api/billingo/import','/api/invoices/forget-memory','/api/sell','/api/sales/return','/api/counts/preview','/api/counts/commit','/api/opening/preview','/api/opening/commit'):
             return self.send_json(404,{'error':'Not found'})
         if self.headers.get_content_type()!='application/json':
             return self.send_json(415,{'error':'JSON required'})
@@ -592,6 +630,13 @@ class Handler(BaseHTTPRequestHandler):
             if not isinstance(data,dict): raise ValueError()
         except (ValueError,TypeError):
             return self.send_json(400,{'error':'Invalid request'})
+        if path=='/api/session/login':
+            cfg=self.config();status,token=cfg.login(data.get('password'))
+            if status==200: return self.send_json(200,{'ok':True},cfg.cookie(token))
+            return self.send_json(status,{'error':'Túl sok sikertelen próbálkozás. Próbáld később.' if status==429 else 'Sikertelen bejelentkezés.'})
+        if path=='/api/session/logout':
+            cfg=self.config();cfg.logout(self.headers)
+            return self.send_json(200,{'ok':True},cfg.cookie())
         if path=='/api/billingo/import': status,p=billingo_api(path,data)
         elif path=='/api/invoices/nav-preview':
             try: status,p=200,nav_xml.preview(data.get('xml'))
@@ -615,8 +660,13 @@ if __name__=='__main__':
     load_env()
 
     host=os.environ.get('STOCKDESK_HOST','127.0.0.1'); port=int(os.environ.get('STOCKDESK_PORT','18787'))
+    try:
+        if not 1<=port<=65535: raise ValueError('Invalid port.')
+        cfg=security.Config(host,port)
+    except ValueError as e: raise SystemExit('StockDesk startup refused: '+str(e))
     server=ThreadingHTTPServer((host,port),Handler)
-    print(f'StockDesk M7.2: http://{host}:{port}',flush=True)
+    server.security=cfg
+    print(f'StockDesk M8.0: {cfg.origin} (authentication {"enabled" if cfg.enabled else "local development only"})',flush=True)
     try:
         server.serve_forever()
     except KeyboardInterrupt:
