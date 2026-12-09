@@ -25,7 +25,7 @@ class Acceptance(unittest.TestCase):
             def check(label,condition):
                 self.assertTrue(condition,label);print('PASS '+label,flush=True)
             try:
-                check('UI and health',call('/')[0]==200 and call('/health')[1]['version']=='3.0.0')
+                check('UI and health',call('/')[0]==200 and call('/health')[1]['version']=='4.0.0')
                 status,p=call('/api/lookup?gtin='+code);sku=p['sku']
                 check('Live lookup',status==200 and p['source']=='live' and p['quantity']==0)
                 check('Canonical cache hit',call('/api/lookup?gtin=0'+code)[1]['source']=='cache' and provider.call_count==1)
@@ -50,6 +50,18 @@ class Acceptance(unittest.TestCase):
                 check('Print confirmation',call('/api/labels/finish',{'id':jid,'state':'printed'})[0]==200 and call('/api/labels')[1]['pending']==0)
                 check('Manual product without barcode',call('/api/catalogue/create',{'gtin':'','name_hu':'Teszt kábel'})[0]==201)
                 check('Catalogue search',call('/api/catalogue?q=DX-120')[1]['count']==1)
+                csv='code;name;quantity;net_unit_huf;vat_percent\n4710268250975;Genius egér;3;1000;27\nUNKNOWN;Teszt kábel;1;100,50;27'
+                invoice={'supplier':'Teszt szállító','number':'TEST-001','issued':'2026-12-09','csv':csv}
+                s,p=call('/api/invoices/import',invoice);iid=p['id'];lid=p['lines'][0]['id'];unknown=p['lines'][1]['id']
+                check('Invoice import and exact matching',s==201 and p['matched']==1 and p['lines'][0]['sku']==sku)
+                check('Invoice import replay',call('/api/invoices/import',invoice)[0]==200)
+                check('Invoice import does not receive',call('/api/lookup?gtin='+sku)[1]['quantity']==1)
+                check('Unmatched line blocked',call('/api/invoices/price',{'line_id':unknown,'markup':'15','step':10})[0]==409)
+                check('Gross calculation',call('/api/invoices/view?id='+str(iid)+'&markup=15&step=10')[1]['lines'][0]['suggested_gross_huf']==1470)
+                check('Apply price',call('/api/invoices/price',{'line_id':lid,'markup':'15','step':10})[0]==201)
+                check('Price replay safe',call('/api/invoices/price',{'line_id':lid,'markup':'15','step':10})[0]==200)
+                check('Catalogue price persists',call('/api/lookup?gtin='+sku)[1]['price']['gross_huf']==1470)
+                check('Price audit history',len(call('/api/prices/history?code='+sku)[1]['items'])==1)
                 check('Only one mocked external lookup',provider.call_count==1)
             finally: server.shutdown();server.server_close();thread.join(timeout=5)
 

@@ -18,4 +18,6 @@ def main():
             good=second==200 and q['source']=='cache' and q['sku']==p['sku'] and q['balance']==p['balance'] and q['quantity']==0
             print(f'{"PASS" if good else "FAIL"} | {p["title"]} | {p["sku"]} | {p["source"]} | {p["elapsed_ms"]} ms | balance {p["balance"]}')
             if not good: raise SystemExit(1)
-if __name__=='__main__': main()
+if __name__=='__main__':
+    try: main()
+    except (KeyboardInterrupt,EOFError): print('\nLive test stopped.')

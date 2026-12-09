@@ -9,6 +9,7 @@ from contextlib import closing
 import uuid
 import html as markup
 from labels import label_html
+import invoices
 
 ORIGIN = 'https://ean-db.com/api/v2/product/'
 PAGE = Path(__file__).with_name('index.html')
@@ -49,7 +50,7 @@ def catalogue_product(db, key, p):
     overrides=db.execute('SELECT brand,model,mpn,category FROM product_details WHERE gtin_key=?',(key,)).fetchone()
     local=dict(zip(('brand','model','mpn','category_hu'),overrides)) if overrides else {}
     aliases=[r[0] for r in db.execute('SELECT code FROM barcode_aliases WHERE gtin_key=? ORDER BY code',(key,))]
-    return {**p,'provider_brand':p.get('brand'),**local,'name_hu':name,'name_hu_state':state,'aliases':aliases,**stock_info(db,key)}
+    return {**p,'provider_brand':p.get('brand'),**local,'name_hu':name,'name_hu_state':state,'aliases':aliases,'price':invoices.current_price(db,key),**stock_info(db,key)}
 
 def save_name(code, name):
     if not scan_code(code) or not isinstance(name,str) or not name.strip() or len(name.strip())>300:
@@ -116,6 +117,7 @@ def connect():
     db.execute("CREATE TABLE IF NOT EXISTS label_jobs (id INTEGER PRIMARY KEY AUTOINCREMENT, gtin_key TEXT NOT NULL REFERENCES products(gtin_key), movement_id INTEGER UNIQUE REFERENCES movements(id), request_id TEXT UNIQUE, state TEXT NOT NULL DEFAULT 'pending' CHECK(state IN ('pending','printed','cancelled')), created_at TEXT NOT NULL DEFAULT CURRENT_TIMESTAMP, finished_at TEXT)")
     db.execute('CREATE INDEX IF NOT EXISTS label_job_state ON label_jobs(state,id)')
     db.execute('INSERT INTO product_ids(gtin_key) SELECT gtin_key FROM products WHERE NOT EXISTS (SELECT 1 FROM product_ids WHERE product_ids.gtin_key=products.gtin_key) ORDER BY fetched_at,gtin_key')
+    invoices.init(db)
     db.commit()
     return db
 
@@ -343,6 +345,28 @@ def lookup(code):
     except (sqlite3.Error,ValueError,OSError):
         return 500,{'error':'Local cache could not be read or saved. Check database permissions before retrying.'}
 
+def invoice_api(path,data):
+    try:
+        with LOCK, closing(connect()) as db, db:
+            if path=='/api/invoices': return 200,{'items':invoices.list_invoices(db)}
+            if path=='/api/invoices/view':
+                iid=int(data.get('id',0))
+                p=invoices.view(db,iid,data.get('markup','15'),int(data.get('step',1)))
+                return (200,p) if p else (404,{'error':'Nincs ilyen számla.'})
+            if path=='/api/invoices/import':
+                return invoices.import_invoice(db,data.get('supplier'),data.get('number'),data.get('issued'),data.get('csv'),resolve_key)
+            if path=='/api/invoices/rematch': return invoices.rematch(db,int(data.get('id',0)),resolve_key)
+            if path=='/api/invoices/link': return invoices.link(db,int(data.get('line_id',0)),data.get('code'),resolve_key)
+            if path=='/api/invoices/price': return invoices.apply_price(db,int(data.get('line_id',0)),data.get('markup'),data.get('step'))
+            if path=='/api/prices/history':
+                key=resolve_key(db,data.get('code'))
+                if not key or not db.execute('SELECT 1 FROM products WHERE gtin_key=?',(key,)).fetchone(): return 404,{'error':'Nincs ilyen termék.'}
+                return 200,{'items':invoices.history(db,key)}
+            return 404,{'error':'Not found'}
+    except (ValueError,TypeError,OverflowError, invoices.InvalidOperation,invoices.csv.Error) as e:
+        return 400,{'error':'Érvénytelen számlaadat: '+str(e)[:200]}
+    except (sqlite3.Error,OSError): return 500,{'error':'A számlaművelet sikertelen.'}
+
 class Handler(BaseHTTPRequestHandler):
     def do_GET(self):
         parsed=urlsplit(self.path)
@@ -362,7 +386,8 @@ class Handler(BaseHTTPRequestHandler):
                 status,page=get_label(int(args['id'][0]),int(args.get('width',['50'])[0]),int(args.get('height',['30'])[0]))
             except (KeyError,ValueError,IndexError): status,page=400,'Érvénytelen címke.'
             self.send_response(status);self.send_header('Content-Type','text/html; charset=utf-8');self.send_header('Cache-Control','no-store');self.end_headers();self.wfile.write((page if status==200 else markup.escape(page)).encode());return
-        elif parsed.path=='/health': status,data=200,{'status':'ok','version':'3.0.0','mode':'catalogue-receiving-labels','provider':'EAN-DB'}
+        elif parsed.path in ('/api/invoices','/api/invoices/view','/api/prices/history'): status,data=invoice_api(parsed.path,{k:v[0] for k,v in parse_qs(parsed.query).items()})
+        elif parsed.path=='/health': status,data=200,{'status':'ok','version':'4.0.0','mode':'catalogue-receiving-labels-invoices','provider':'EAN-DB'}
         else: status,data=404,{'error':'Not found'}
         self.send_json(status,data)
 
@@ -371,13 +396,13 @@ class Handler(BaseHTTPRequestHandler):
 
     def do_POST(self):
         path=urlsplit(self.path).path
-        if path not in ('/api/catalogue/name','/api/catalogue/create','/api/catalogue/details','/api/catalogue/alias','/api/receive','/api/undo','/api/labels/queue','/api/labels/finish'):
+        if path not in ('/api/catalogue/name','/api/catalogue/create','/api/catalogue/details','/api/catalogue/alias','/api/receive','/api/undo','/api/labels/queue','/api/labels/finish','/api/invoices/import','/api/invoices/rematch','/api/invoices/link','/api/invoices/price'):
             return self.send_json(404,{'error':'Not found'})
         if self.headers.get_content_type()!='application/json':
             return self.send_json(415,{'error':'JSON required'})
         try:
             length=int(self.headers.get('Content-Length','0'))
-            if not 0<length<=4096: raise ValueError()
+            if not 0<length<=(2100000 if path=='/api/invoices/import' else 4096): raise ValueError()
             data=json.loads(self.rfile.read(length))
             if not isinstance(data,dict): raise ValueError()
         except (ValueError,TypeError):
@@ -389,7 +414,8 @@ class Handler(BaseHTTPRequestHandler):
         elif path=='/api/catalogue/details': status,p=save_details(data.get('code'),data.get('brand'),data.get('model'),data.get('mpn'),data.get('category'))
         elif path=='/api/catalogue/alias': status,p=add_alias(data.get('code'),data.get('alias'))
         elif path=='/api/labels/queue': status,p=queue_label(data.get('code'),data.get('event_id'))
-        else: status,p=finish_label(data.get('id'),data.get('state'))
+        elif path=='/api/labels/finish': status,p=finish_label(data.get('id'),data.get('state'))
+        else: status,p=invoice_api(path,data)
         self.send_json(status,p)
 
 if __name__=='__main__':
@@ -397,7 +423,7 @@ if __name__=='__main__':
 
     host=os.environ.get('STOCKDESK_HOST','127.0.0.1'); port=int(os.environ.get('STOCKDESK_PORT','18787'))
     server=ThreadingHTTPServer((host,port),Handler)
-    print(f'StockDesk M3.0: http://{host}:{port}',flush=True)
+    print(f'StockDesk M4.0: http://{host}:{port}',flush=True)
     try:
         server.serve_forever()
     except KeyboardInterrupt:

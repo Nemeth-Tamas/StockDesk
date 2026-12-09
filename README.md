@@ -1,4 +1,4 @@
-# StockDesk M3.0 — Catalogue, receiving and labels
+# StockDesk M4.0 — Supplier invoices and pricing
 
 Scanner-first inventory project. Current milestone: editable catalogue and stock receiving.
 
@@ -11,7 +11,7 @@ notepad .env
 python app.py
 ```
 
-Open http://127.0.0.1:18787 and scan a barcode with Enter suffix. Hungarian titles preferred, then English, German, or another available language. The JWT is kept in the server process environment, not sent to the browser. Do not share it. No Icecat calls are made. The local SQLite file `stockdesk-cache.sqlite3` is created next to app.py; keep it when upgrading. Only successful product records are cached; repeat scans (including equivalent zero-padded GTINs) use the local cache. No automatic retry on upstream failure. The credit balance shown on cache hits is the last known balance, not a live account check. Product images and descriptions are omitted for now due to third-party rights; model/MPN is not guaranteed by this API. Stock receiving and reversals are supported; pricing and invoicing are not. Do not expose this unauthenticated POC publicly. The cache prevents duplicate paid lookups within one running server instance; run only one instance per database.
+Open http://127.0.0.1:18787 and scan a barcode with Enter suffix. Hungarian titles preferred, then English, German, or another available language. The JWT is kept in the server process environment, not sent to the browser. Do not share it. No Icecat calls are made. The local SQLite file `stockdesk-cache.sqlite3` is created next to app.py; keep it when upgrading. Only successful product records are cached; repeat scans (including equivalent zero-padded GTINs) use the local cache. No automatic retry on upstream failure. The credit balance shown on cache hits is the last known balance, not a live account check. Product images and descriptions are omitted for now due to third-party rights; model/MPN is not guaranteed by this API. Stock receiving and reversals are supported; supplier CSV import and explicit pricing are supported. Do not expose this unauthenticated POC publicly. The cache prevents duplicate paid lookups within one running server instance; run only one instance per database.
 
 Tests: `python -m unittest -v` (mocked network only).
 
@@ -49,3 +49,7 @@ Product corrections (brand, model, MPN, Hungarian category) remain separate from
 ## Automated acceptance
 
 `python -W default -m unittest -v` runs unit tests and HTTP integration tests (test_acceptance.py) in a temporary database; the provider is mocked, no real stock or credits are touched. `python test_acceptance.py` runs just the HTTP workflow. For optional real barcode entry use `python live_test.py` and enter EANs manually; the script automatically checks repeated cache hits, with a temporary database, but successful first lookups spend credits. Use 4710268250975, 5397184119709, 036000291452, 4710268250974. Physical printer and scanner acceptance remain manual.
+
+## M4.0 supplier invoice and price preview
+
+Import HUF supplier invoices using UTF-8 semicolon CSV with exact header `code;name;quantity;net_unit_huf;vat_percent`. Quantities are positive integer units; costs are net unit values, not line totals; decimal comma or point accepted. Use actual VAT percentage and supplier invoice data. No PDF/OCR, Billingo or supplier-specific import yet. Exact local barcode/SKU first, then unique explicitly stored MPN; manual links and rematching available. No paid lookup or stock movement on import, matching, or pricing. A repeated supplier+invoice number with same contents is idempotent; conflicting content is rejected. Invoice line price confirmation records net cost, VAT, markup and gross price in immutable history; one approved price per line. New approved price becomes current; verify before applying older invoices. Default preview 15% markup, 1 Ft upward rounding, configurable per confirmation. Markup is not gross margin. Pricing uses Decimal, not floats. No accounting-grade invoice totals or stock cost lot assignment yet. Sample: `examples/invoice.csv`. Run the full suite with `python -W default -m unittest -v`.

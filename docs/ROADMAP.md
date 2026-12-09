@@ -24,13 +24,13 @@ Minimize time spent receiving stock. In receiving mode, every intentional scan a
 
 - M0.2: EAN-DB lookup, persistent SQLite cache, scanner queue, credit display. Live product retrieval demonstrated.
 - M1.1: Local catalogue search and persistent Hungarian name overrides on the existing SQLite database; initial offline vocabulary suggestions and .env configuration. 14/14 regression tests passed on Windows.
-- M2.0: Manual products with valid GTIN, persistent sequential SKUs, lookup by internal SKU, scan-driven receiving, append-only transaction history, reversal and event idempotency. Await acceptance testing.
-- M3.0: Product detail overrides, barcode-less products, barcode aliases, persistent label jobs, Code 128 browser print preview, manual print confirmation and automated HTTP acceptance. Pending labels cancel on undo. Await acceptance.
+- M2.0: Manual products with valid GTIN, persistent sequential SKUs, lookup by internal SKU, scan-driven receiving, append-only transaction history, reversal and event idempotency. Live scan demonstrated.
+- M3.0: Product detail overrides, barcode-less products, barcode aliases, persistent label jobs, Code 128 browser print preview, manual print confirmation and automated HTTP acceptance. Pending labels cancel on undo. 25/25 tests passed on Windows; physical printing not verified.
 - Future: richer Hungarian naming, direct printer integration and unattended printing after hardware configuration.
-- M4: Invoice import, matching supplier lines to product identities, quantities and cost batches; review uncertain matches.
-- M5: Configurable VAT, markup and rounding rules; preserve price history.
+- M4.0: Structured supplier CSV import, exact local matching, manual linking, rematching, gross price preview, explicit approval and price history. Await tests.
+- Remaining M4/M5: Native supplier/Billingo invoice ingestion, receiving-to-invoice allocations, cost lots, pricing policies and overrides.
 - M6: Billingo integration, subject to API capabilities and permissions; prevent duplicate exports.
 - M7: Sales, returns, adjustments, reconciliation and exports.
 - M8: Migration from existing inventory software, deployment, access control, backups, restore test.
 
-M4–M8 are proposed implementation milestones, not completed features. No external lookup or translation credits should be spent by automated tests.
+Remaining M4/M5 work and M6–M8 are planned. No external lookup or translation credits should be spent by automated tests.
