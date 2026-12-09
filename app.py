@@ -7,6 +7,8 @@ from urllib.request import Request, urlopen
 from urllib.error import HTTPError, URLError
 from contextlib import closing
 import uuid
+import html as markup
+from labels import label_html
 
 ORIGIN = 'https://ean-db.com/api/v2/product/'
 PAGE = Path(__file__).with_name('index.html')
@@ -44,16 +46,19 @@ def suggested_hu(p):
 def catalogue_product(db, key, p):
     row = db.execute('SELECT name_hu FROM local_names WHERE gtin_key=?',(key,)).fetchone()
     name, state = (row[0],'approved') if row else suggested_hu(p)
-    return {**p,'name_hu':name,'name_hu_state':state,**stock_info(db,key)}
+    overrides=db.execute('SELECT brand,model,mpn,category FROM product_details WHERE gtin_key=?',(key,)).fetchone()
+    local=dict(zip(('brand','model','mpn','category_hu'),overrides)) if overrides else {}
+    aliases=[r[0] for r in db.execute('SELECT code FROM barcode_aliases WHERE gtin_key=? ORDER BY code',(key,))]
+    return {**p,'provider_brand':p.get('brand'),**local,'name_hu':name,'name_hu_state':state,'aliases':aliases,**stock_info(db,key)}
 
 def save_name(code, name):
-    if not isinstance(code,str) or not valid_gtin(code) or not isinstance(name,str) or not name.strip() or len(name.strip())>300:
+    if not scan_code(code) or not isinstance(name,str) or not name.strip() or len(name.strip())>300:
         return 400,{'error':'Adj meg érvényes vonalkódot és 1–300 karakteres nevet.'}
-    key=code.zfill(14)
     try:
         with LOCK:
             db=connect()
             try:
+                key=resolve_key(db,code)
                 row=db.execute('SELECT payload FROM products WHERE gtin_key=?',(key,)).fetchone()
                 if not row: return 404,{'error':'A termék nincs a helyi adatbázisban.'}
                 db.execute('INSERT INTO local_names(gtin_key,name_hu) VALUES (?,?) ON CONFLICT(gtin_key) DO UPDATE SET name_hu=excluded.name_hu',(key,name.strip()))
@@ -71,7 +76,7 @@ def catalogue_search(query=''):
                 items=[]
                 for key,payload in rows:
                     p=catalogue_product(db,key,json.loads(payload))
-                    haystack=' '.join(str(p.get(k) or '') for k in ('title','name_hu','barcode','brand','sku')).casefold()+' '+key
+                    haystack=' '.join(str(p.get(k) or '') for k in ('title','name_hu','barcode','brand','sku','model','mpn','category_hu')).casefold()+' '+key+' '+' '.join(p['aliases']).casefold()
                     if query.strip().casefold() in haystack: items.append(p)
                 return 200,{'items':items[:100],'count':len(items),'total':len(rows)}
             finally: db.close()
@@ -106,6 +111,10 @@ def connect():
     db.execute('CREATE TABLE IF NOT EXISTS product_ids (id INTEGER PRIMARY KEY AUTOINCREMENT, gtin_key TEXT NOT NULL UNIQUE REFERENCES products(gtin_key))')
     db.execute('CREATE TABLE IF NOT EXISTS movements (id INTEGER PRIMARY KEY AUTOINCREMENT, event_id TEXT NOT NULL UNIQUE, gtin_key TEXT NOT NULL REFERENCES products(gtin_key), delta INTEGER NOT NULL CHECK(delta IN (-1,1)), reversal_of INTEGER UNIQUE REFERENCES movements(id), created_at TEXT NOT NULL DEFAULT CURRENT_TIMESTAMP, CHECK((delta=1 AND reversal_of IS NULL) OR (delta=-1 AND reversal_of IS NOT NULL)))')
     db.execute('CREATE INDEX IF NOT EXISTS movement_product ON movements(gtin_key)')
+    db.execute('CREATE TABLE IF NOT EXISTS product_details (gtin_key TEXT PRIMARY KEY REFERENCES products(gtin_key), brand TEXT, model TEXT, mpn TEXT, category TEXT)')
+    db.execute('CREATE TABLE IF NOT EXISTS barcode_aliases (code TEXT PRIMARY KEY, gtin_key TEXT NOT NULL REFERENCES products(gtin_key))')
+    db.execute("CREATE TABLE IF NOT EXISTS label_jobs (id INTEGER PRIMARY KEY AUTOINCREMENT, gtin_key TEXT NOT NULL REFERENCES products(gtin_key), movement_id INTEGER UNIQUE REFERENCES movements(id), request_id TEXT UNIQUE, state TEXT NOT NULL DEFAULT 'pending' CHECK(state IN ('pending','printed','cancelled')), created_at TEXT NOT NULL DEFAULT CURRENT_TIMESTAMP, finished_at TEXT)")
+    db.execute('CREATE INDEX IF NOT EXISTS label_job_state ON label_jobs(state,id)')
     db.execute('INSERT INTO product_ids(gtin_key) SELECT gtin_key FROM products WHERE NOT EXISTS (SELECT 1 FROM product_ids WHERE product_ids.gtin_key=products.gtin_key) ORDER BY fetched_at,gtin_key')
     db.commit()
     return db
@@ -117,22 +126,108 @@ def stock_info(db,key):
     qty=db.execute('SELECT COALESCE(SUM(delta),0) FROM movements WHERE gtin_key=?',(key,)).fetchone()[0]
     return {'sku':f'SD-{row[0]:06d}','quantity':qty}
 
-def resolve_key(db, code):
-    if not isinstance(code,str): return None
-    if valid_gtin(code): return code.zfill(14)
-    match=re.fullmatch(r'SD-([0-9]{6,12})',code.upper())
-    if not match: return None
-    row=db.execute('SELECT gtin_key FROM product_ids WHERE id=?',(int(match[1]),)).fetchone()
-    return row[0] if row else None
+def scan_code(code):
+    return isinstance(code,str) and bool(re.fullmatch(r'[A-Za-z0-9_.:/+-]{1,80}',code))
 
-def create_product(code,name,brand=''):
-    if not isinstance(code,str) or not valid_gtin(code) or not isinstance(name,str) or not 1<=len(name.strip())<=300 or not isinstance(brand,str) or len(brand.strip())>100:
-        return 400,{'error':'Érvényes GTIN, 1–300 karakteres név és legfeljebb 100 karakteres márka szükséges.'}
-    key=code.zfill(14)
-    p={'barcode':code,'title':name.strip(),'brand':brand.strip() or None,'categories':[],'related_brands':[],'provider':'Manual','title_hu_provider':None}
+def alias_key(code):
+    return code.zfill(14) if valid_gtin(code) else code.upper()
+
+def resolve_key(db, code):
+    if not scan_code(code): return None
+    match=re.fullmatch(r'SD-([0-9]{6,12})',code.upper())
+    if match:
+        row=db.execute('SELECT gtin_key FROM product_ids WHERE id=?',(int(match[1]),)).fetchone()
+        return row[0] if row else None
+    row=db.execute('SELECT gtin_key FROM barcode_aliases WHERE code=?',(alias_key(code),)).fetchone()
+    if row: return row[0]
+    return code.zfill(14) if valid_gtin(code) else None
+
+def save_details(code,brand,model,mpn,category):
+    fields=(brand,model,mpn,category)
+    if not scan_code(code) or any(not isinstance(v,str) or len(v.strip())>150 for v in fields):
+        return 400,{'error':'Érvénytelen termékadat.'}
     try:
         with LOCK, closing(connect()) as db, db:
-            if db.execute('SELECT 1 FROM products WHERE gtin_key=?',(key,)).fetchone(): return 409,{'error':'Ez a vonalkód már szerepel a katalógusban.'}
+            key=resolve_key(db,code)
+            row=db.execute('SELECT payload FROM products WHERE gtin_key=?',(key,)).fetchone()
+            if not row: return 404,{'error':'A termék nem található.'}
+            db.execute('INSERT INTO product_details VALUES (?,?,?,?,?) ON CONFLICT(gtin_key) DO UPDATE SET brand=excluded.brand,model=excluded.model,mpn=excluded.mpn,category=excluded.category',(key,*(v.strip() for v in fields)))
+            return 200,catalogue_product(db,key,json.loads(row[0]))
+    except (sqlite3.Error,OSError,ValueError): return 500,{'error':'A termékadatok mentése sikertelen.'}
+
+def add_alias(code,alias):
+    if not scan_code(code) or not scan_code(alias) or alias.upper().startswith('SD-') or (alias.isdigit() and len(alias)<4) or (alias.isdigit() and len(alias) in (8,12,13,14) and not valid_gtin(alias)):
+        return 400,{'error':'Érvénytelen vagy fenntartott vonalkód.'}
+    try:
+        with LOCK, closing(connect()) as db, db:
+            key=resolve_key(db,code)
+            row=db.execute('SELECT payload FROM products WHERE gtin_key=?',(key,)).fetchone()
+            if not row: return 404,{'error':'A termék nem található.'}
+            a=alias_key(alias)
+            existing=db.execute('SELECT gtin_key FROM barcode_aliases WHERE code=?',(a,)).fetchone()
+            primary=db.execute('SELECT gtin_key FROM products WHERE gtin_key=?',(a,)).fetchone()
+            if (existing and existing[0]!=key) or (primary and primary[0]!=key):
+                return 409,{'error':'Ez a vonalkód másik termékhez tartozik.'}
+            if not primary: db.execute('INSERT OR IGNORE INTO barcode_aliases VALUES (?,?)',(a,key))
+            return 200,catalogue_product(db,key,json.loads(row[0]))
+    except (sqlite3.Error,OSError,ValueError): return 500,{'error':'A vonalkód mentése sikertelen.'}
+
+def label_jobs():
+    try:
+        with LOCK, closing(connect()) as db:
+            rows=db.execute("SELECT id,gtin_key,movement_id,state,created_at FROM label_jobs ORDER BY CASE WHEN state='pending' THEN 0 ELSE 1 END,id DESC LIMIT 100").fetchall()
+            items=[]
+            for jid,key,mid,state,created in rows:
+                p=catalogue_product(db,key,json.loads(db.execute('SELECT payload FROM products WHERE gtin_key=?',(key,)).fetchone()[0]))
+                items.append({'id':jid,'sku':p['sku'],'name':p['name_hu'] or p['title'],'movement_id':mid,'state':state,'created_at':created})
+            pending=db.execute("SELECT COUNT(*) FROM label_jobs WHERE state='pending'").fetchone()[0]
+            return 200,{'items':items,'pending':pending}
+    except (sqlite3.Error,OSError,ValueError): return 500,{'error':'A címkenapló nem tölthető be.'}
+
+def queue_label(code,event):
+    if not scan_code(code) or not valid_event(event): return 400,{'error':'Érvénytelen kérés.'}
+    try:
+        with LOCK, closing(connect()) as db, db:
+            key=resolve_key(db,code)
+            if not db.execute('SELECT 1 FROM products WHERE gtin_key=?',(key,)).fetchone(): return 404,{'error':'Ismeretlen termék.'}
+            row=db.execute('SELECT id,gtin_key,state FROM label_jobs WHERE request_id=?',(event,)).fetchone()
+            if row:
+                if row[1]!=key: return 409,{'error':'Az eseményazonosító már használatban van.'}
+                return 200,{'id':row[0],'state':row[2]}
+            jid=db.execute('INSERT INTO label_jobs(gtin_key,request_id) VALUES (?,?)',(key,event)).lastrowid
+            return 201,{'id':jid,'state':'pending'}
+    except (sqlite3.Error,OSError,ValueError): return 500,{'error':'A címke sorba állítása sikertelen.'}
+
+def finish_label(jid,state):
+    if type(jid) is not int or jid<=0 or state not in ('printed','cancelled'): return 400,{'error':'Érvénytelen címkeművelet.'}
+    try:
+        with LOCK, closing(connect()) as db, db:
+            row=db.execute('SELECT state FROM label_jobs WHERE id=?',(jid,)).fetchone()
+            if not row: return 404,{'error':'A címke nem található.'}
+            if row[0]==state: return 200,{'id':jid,'state':state}
+            if row[0]!='pending': return 409,{'error':'A címke már lezárt állapotú.'}
+            db.execute('UPDATE label_jobs SET state=?,finished_at=CURRENT_TIMESTAMP WHERE id=?',(state,jid))
+            return 200,{'id':jid,'state':state}
+    except (sqlite3.Error,OSError,ValueError): return 500,{'error':'A címke állapota nem menthető.'}
+
+def get_label(jid,width,height):
+    try:
+        if not (25<=width<=110 and 18<=height<=100): return 400,'Érvénytelen címkeméret.'
+        with LOCK, closing(connect()) as db:
+            row=db.execute('SELECT gtin_key,state FROM label_jobs WHERE id=?',(jid,)).fetchone()
+            if not row or row[1]!='pending': return 404,'Nincs nyitott címke.'
+            p=catalogue_product(db,row[0],json.loads(db.execute('SELECT payload FROM products WHERE gtin_key=?',(row[0],)).fetchone()[0]))
+            return 200,label_html(p['sku'],p['name_hu'] or p['title'],width,height)
+    except (sqlite3.Error,OSError,ValueError): return 500,'A címke nem tölthető be.'
+
+def create_product(code,name,brand=''):
+    if not isinstance(code,str) or (code and not valid_gtin(code)) or not isinstance(name,str) or not 1<=len(name.strip())<=300 or not isinstance(brand,str) or len(brand.strip())>100:
+        return 400,{'error':'Érvényes vagy üres GTIN, 1–300 karakteres név és legfeljebb 100 karakteres márka szükséges.'}
+    key=code.zfill(14) if code else 'local:'+str(uuid.uuid4())
+    p={'barcode':code or None,'title':name.strip(),'brand':brand.strip() or None,'categories':[],'related_brands':[],'provider':'Manual','title_hu_provider':None}
+    try:
+        with LOCK, closing(connect()) as db, db:
+            if db.execute('SELECT 1 FROM products WHERE gtin_key=?',(key,)).fetchone() or (code and db.execute('SELECT 1 FROM barcode_aliases WHERE code=?',(key,)).fetchone()): return 409,{'error':'Ez a vonalkód már szerepel a katalógusban.'}
             db.execute('INSERT INTO products(gtin_key,payload) VALUES (?,?)',(key,json.dumps(p,ensure_ascii=False)))
             db.execute('INSERT INTO local_names(gtin_key,name_hu) VALUES (?,?)',(key,name.strip()))
             result=catalogue_product(db,key,p)
@@ -152,7 +247,7 @@ def movement_result(db,row,replayed=False):
 MOVEMENT_FIELDS='id,event_id,gtin_key,delta,reversal_of,created_at'
 
 def receive(code,event):
-    if not valid_event(event) or not isinstance(code,str) or not (valid_gtin(code) or re.fullmatch(r'SD-[0-9]{6,12}',code.upper())):
+    if not valid_event(event) or not scan_code(code) or (code.isdigit() and len(code) in (8,12,13,14) and not valid_gtin(code)) or (code.isdigit() and len(code)<4):
         return 400,{'error':'Érvénytelen vonalkód vagy eseményazonosító.'}
     try:
         # Check replay before touching the provider. Never hold LOCK across lookup().
@@ -164,14 +259,15 @@ def receive(code,event):
                 return 200,movement_result(db,row,True)
         status,p=lookup(code)
         if status!=200: return status,p
-        key=p['barcode'].zfill(14)
         with LOCK, closing(connect()) as db, db:
             db.execute('BEGIN IMMEDIATE')
+            key=resolve_key(db,p['sku'])
             row=db.execute('SELECT '+MOVEMENT_FIELDS+' FROM movements WHERE event_id=?',(event,)).fetchone()
             if row:
                 if row[2]!=key or row[3]!=1: return 409,{'error':'Az eseményazonosító már használatban van.'}
                 return 200,movement_result(db,row,True)
             mid=db.execute('INSERT INTO movements(event_id,gtin_key,delta) VALUES (?,?,1)',(event,key)).lastrowid
+            db.execute('INSERT INTO label_jobs(gtin_key,movement_id) VALUES (?,?)',(key,mid))
             row=db.execute('SELECT '+MOVEMENT_FIELDS+' FROM movements WHERE id=?',(mid,)).fetchone()
             return 201,{**movement_result(db,row),'source':p['source'],'balance':p['balance'],'balance_is_last_known':p['balance_is_last_known'],'elapsed_ms':p['elapsed_ms'],'scanned_gtin':code}
     except (sqlite3.Error,OSError,ValueError): return 500,{'error':'A bevételezés sikertelen. Ellenőrizd a mozgásnaplót, mielőtt újra beolvasod.'}
@@ -186,6 +282,7 @@ def undo_movement(mid):
             reversal=db.execute('SELECT '+MOVEMENT_FIELDS+' FROM movements WHERE reversal_of=?',(mid,)).fetchone()
             if reversal: return 200,movement_result(db,reversal,True)
             new_id=db.execute('INSERT INTO movements(event_id,gtin_key,delta,reversal_of) VALUES (?,?,-1,?)',(str(uuid.uuid4()),row[2],mid)).lastrowid
+            db.execute("UPDATE label_jobs SET state='cancelled',finished_at=CURRENT_TIMESTAMP WHERE movement_id=? AND state='pending'",(mid,))
             reversal=db.execute('SELECT '+MOVEMENT_FIELDS+' FROM movements WHERE id=?',(new_id,)).fetchone()
             return 201,movement_result(db,reversal)
     except (sqlite3.Error,OSError,ValueError): return 500,{'error':'A visszavonás sikertelen.'}
@@ -199,7 +296,7 @@ def movement_history():
 
 def lookup(code):
     start=time.monotonic()
-    if not isinstance(code,str) or not (valid_gtin(code) or re.fullmatch(r'SD-[0-9]{6,12}',code.upper())): return 400, {'error':'Érvénytelen GTIN vagy belső cikkszám.'}
+    if not scan_code(code) or (code.isdigit() and len(code) in (8,12,13,14) and not valid_gtin(code)) or (code.isdigit() and len(code)<4): return 400, {'error':'Érvénytelen GTIN vagy belső cikkszám.'}
     def result(p, source, balance):
         return 200,{**p,'scanned_gtin':code,'source':source,'balance':balance,'balance_is_last_known':source=='cache','elapsed_ms':round((time.monotonic()-start)*1000)}
     # Serialize cache check and paid request, avoiding duplicate charges on simultaneous scans.
@@ -213,6 +310,7 @@ def lookup(code):
                 last=db.execute("SELECT value FROM settings WHERE key='balance'").fetchone()
                 balance=int(last[0]) if last else None
                 if row: return result(catalogue_product(db,key,json.loads(row[0])),'cache',balance)
+                if not valid_gtin(code): return 404,{'error':'Ismeretlen helyi vonalkód.'}
                 token=os.environ.get('EANDB_API_TOKEN','').strip()
                 if not token: return 503,{'error':'EANDB_API_TOKEN is not configured. Copy .env.example to .env, set your JWT, and restart.'}
                 req=Request(ORIGIN+code,headers={'Accept':'application/json','Authorization':'Bearer '+token,'User-Agent':'StockDesk-POC/0.2'})
@@ -257,7 +355,14 @@ class Handler(BaseHTTPRequestHandler):
             status,data=lookup(code)
         elif parsed.path=='/api/catalogue': status,data=catalogue_search(parse_qs(parsed.query).get('q',[''])[0])
         elif parsed.path=='/api/movements': status,data=movement_history()
-        elif parsed.path=='/health': status,data=200,{'status':'ok','version':'2.0.0','mode':'catalogue-and-receiving','provider':'EAN-DB'}
+        elif parsed.path=='/api/labels': status,data=label_jobs()
+        elif parsed.path=='/label':
+            args=parse_qs(parsed.query)
+            try:
+                status,page=get_label(int(args['id'][0]),int(args.get('width',['50'])[0]),int(args.get('height',['30'])[0]))
+            except (KeyError,ValueError,IndexError): status,page=400,'Érvénytelen címke.'
+            self.send_response(status);self.send_header('Content-Type','text/html; charset=utf-8');self.send_header('Cache-Control','no-store');self.end_headers();self.wfile.write((page if status==200 else markup.escape(page)).encode());return
+        elif parsed.path=='/health': status,data=200,{'status':'ok','version':'3.0.0','mode':'catalogue-receiving-labels','provider':'EAN-DB'}
         else: status,data=404,{'error':'Not found'}
         self.send_json(status,data)
 
@@ -266,7 +371,7 @@ class Handler(BaseHTTPRequestHandler):
 
     def do_POST(self):
         path=urlsplit(self.path).path
-        if path not in ('/api/catalogue/name','/api/catalogue/create','/api/receive','/api/undo'):
+        if path not in ('/api/catalogue/name','/api/catalogue/create','/api/catalogue/details','/api/catalogue/alias','/api/receive','/api/undo','/api/labels/queue','/api/labels/finish'):
             return self.send_json(404,{'error':'Not found'})
         if self.headers.get_content_type()!='application/json':
             return self.send_json(415,{'error':'JSON required'})
@@ -280,7 +385,11 @@ class Handler(BaseHTTPRequestHandler):
         if path=='/api/catalogue/name': status,p=save_name(data.get('gtin'),data.get('name_hu'))
         elif path=='/api/catalogue/create': status,p=create_product(data.get('gtin'),data.get('name_hu'),data.get('brand',''))
         elif path=='/api/receive': status,p=receive(data.get('code'),data.get('event_id'))
-        else: status,p=undo_movement(data.get('movement_id'))
+        elif path=='/api/undo': status,p=undo_movement(data.get('movement_id'))
+        elif path=='/api/catalogue/details': status,p=save_details(data.get('code'),data.get('brand'),data.get('model'),data.get('mpn'),data.get('category'))
+        elif path=='/api/catalogue/alias': status,p=add_alias(data.get('code'),data.get('alias'))
+        elif path=='/api/labels/queue': status,p=queue_label(data.get('code'),data.get('event_id'))
+        else: status,p=finish_label(data.get('id'),data.get('state'))
         self.send_json(status,p)
 
 if __name__=='__main__':
@@ -288,7 +397,7 @@ if __name__=='__main__':
 
     host=os.environ.get('STOCKDESK_HOST','127.0.0.1'); port=int(os.environ.get('STOCKDESK_PORT','18787'))
     server=ThreadingHTTPServer((host,port),Handler)
-    print(f'StockDesk M2.0: http://{host}:{port}',flush=True)
+    print(f'StockDesk M3.0: http://{host}:{port}',flush=True)
     try:
         server.serve_forever()
     except KeyboardInterrupt:

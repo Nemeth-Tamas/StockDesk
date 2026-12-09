@@ -4,7 +4,8 @@ from urllib.error import HTTPError,URLError
 from concurrent.futures import ThreadPoolExecutor
 from pathlib import Path
 from contextlib import closing
-from app import lookup, valid_gtin, load_env, save_name, catalogue_search, create_product, receive, undo_movement, movement_history
+from app import lookup, valid_gtin, load_env, save_name, catalogue_search, create_product, receive, undo_movement, movement_history, save_details, add_alias, label_jobs, queue_label, finish_label, get_label
+from labels import code128_values,barcode_svg
 import uuid
 CODE='4710268250975'
 BODY={'balance':4999,'product':{'barcode':CODE,'titles':{'en':'Example mouse','hu':'Példa egér'},'manufacturer':{'titles':{'en':'Example'}},'categories':[{'id':'1','titles':{'en':'Mice'}}]}}
@@ -80,7 +81,7 @@ class Tests(unittest.TestCase):
         with patch('app.urlopen') as req:
             self.assertEqual(save_name(CODE,'')[0],400)
             self.assertEqual(save_name(CODE,'Új egér')[0],404)
-            self.assertEqual(save_name('bad','egér')[0],400)
+            self.assertEqual(save_name('bad code','egér')[0],400)
             req.assert_not_called()
     def test_manual_product(self):
         with patch('app.urlopen') as req:
@@ -134,5 +135,49 @@ class Tests(unittest.TestCase):
             self.assertEqual([s for s,p in result],[201]*4)
             self.assertEqual(lookup(CODE)[1]['quantity'],4)
             req.assert_not_called()
+    def test_details_and_alias(self):
+        with patch('app.urlopen') as req:
+            _,p=create_product(CODE,'Teszt egér','Genius')
+            sku=p['sku']
+            self.assertEqual(save_details(sku,'Genius','DX-120','31010105106','Egerek')[0],200)
+            self.assertEqual(add_alias(sku,'CELL-123')[0],200)
+            self.assertEqual(add_alias(sku,'5397184119709')[0],200)
+            self.assertEqual(lookup('cell-123')[1]['model'],'DX-120')
+            self.assertEqual(lookup('5397184119709')[1]['sku'],sku)
+            self.assertEqual(create_product('5397184119709','Másik')[0],409)
+            self.assertEqual(add_alias(sku,'SD-999999')[0],400)
+            self.assertEqual(catalogue_search('DX-120')[1]['count'],1)
+            self.assertEqual(receive('CELL-123',str(uuid.uuid4()))[1]['quantity'],1)
+            req.assert_not_called()
+    def test_no_barcode(self):
+        with patch('app.urlopen') as req:
+            s,p=create_product('','Teszt kábel')
+            self.assertEqual(s,201);self.assertIsNone(p['barcode'])
+            sku=p['sku'];self.assertEqual(save_name(sku,'USB kábel')[0],200)
+            self.assertEqual(receive(sku,str(uuid.uuid4()))[1]['quantity'],1)
+            self.assertEqual(lookup(sku)[1]['name_hu'],'USB kábel')
+            req.assert_not_called()
+    def test_label_queue(self):
+        _,p=create_product(CODE,'Teszt & egér')
+        event=str(uuid.uuid4())
+        _,movement=receive(CODE,event)
+        receive(CODE,event)
+        self.assertEqual(label_jobs()[1]['pending'],1)
+        jid=label_jobs()[1]['items'][0]['id']
+        status,page=get_label(jid,50,30)
+        self.assertEqual(status,200);self.assertIn('Teszt &amp; egér',page);self.assertIn('<svg',page)
+        self.assertEqual(get_label(jid,0,30)[0],400)
+        self.assertEqual(undo_movement(movement['movement_id'])[0],201)
+        self.assertEqual(label_jobs()[1]['pending'],0)
+        self.assertEqual(get_label(jid,50,30)[0],404)
+        e=str(uuid.uuid4());s,p=queue_label(CODE,e)
+        self.assertEqual(s,201);self.assertEqual(queue_label(CODE,e)[1]['id'],p['id'])
+        self.assertEqual(finish_label(p['id'],'printed')[0],200)
+        self.assertEqual(finish_label(p['id'],'printed')[0],200)
+        self.assertEqual(finish_label(p['id'],'cancelled')[0],409)
+        self.assertEqual(lookup(CODE)[1]['quantity'],0)
+    def test_code128(self):
+        self.assertEqual(code128_values('SD-000001'),[104,51,36,13,16,16,16,16,16,17,75,106])
+        self.assertIn('shape-rendering="crispEdges"',barcode_svg('SD-000001'))
 if __name__=='__main__':unittest.main()
 

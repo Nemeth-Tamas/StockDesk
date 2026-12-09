@@ -1,4 +1,4 @@
-# StockDesk M2.0 — Scanner-first receiving
+# StockDesk M3.0 — Catalogue, receiving and labels
 
 Scanner-first inventory project. Current milestone: editable catalogue and stock receiving.
 
@@ -35,9 +35,17 @@ Use a temporary database for live experiments that should not enter the real cat
 
 Use a separate test database. Set STOCKDESK_DB=stockdesk-test.sqlite3 in .env or set the process environment variable before starting the server. Existing environment variables override .env. Do not mix test and real stock movements.
 
-- Create a manual product with 036000291452 (previous EAN-DB miss) and a Hungarian test name. Manual creation does not contact the API or add stock. Current manual entry requires a valid GTIN; products without a barcode are planned separately.
+- Create a manual product with 036000291452 (previous EAN-DB miss) and a Hungarian test name. Manual creation does not contact the API or add stock. M2 required a valid GTIN; M3 also supports manual products without a barcode.
 - Note its SD-xxxxxx SKU. In lookup mode scan the EAN twice; stock stays at zero.
 - In receiving mode submit it three times. Quantity becomes three. Scan its SKU once; quantity becomes four. Catalogue row clicks always look up, never receive.
 - Undo one movement in the history. Quantity becomes three. Repeat the same undo via API; no second reversal. Restart; quantity and SKU persist.
 - Each scan has a UUID; replaying the same event cannot add a second unit. Browser network failures show a retry button that reuses the event ID. Do not rescan an uncertain event without checking history.
-- Existing products receive sequential SKUs automatically, and their starting quantity is zero. No opening inventory is imported. History is append-only, recent 100 movements shown; reversals don't delete history. Single server process only, local unauthenticated prototype. No invoice cost lots, label printing, arbitrary barcode aliases or sales yet.
+- Existing products receive sequential SKUs automatically, and their starting quantity is zero. No opening inventory is imported. History is append-only, recent 100 movements shown; reversals don't delete history. Single server process only, local unauthenticated prototype. M2 did not support labels or aliases; see M3 below. No invoice cost lots or sales yet.
+
+## M3.0
+
+Product corrections (brand, model, MPN, Hungarian category) remain separate from provider data. Add aliases to an existing product; numeric GTINs are canonicalized, arbitrary supported ASCII identifiers are case-insensitive, and SD- is reserved. Manual products can have no external barcode; use their internal SKU. New receipts create exactly one pending label in the same transaction. Undo cancels only a pending associated label. Printed physical labels must be discarded manually if reversed. Existing movements are not backfilled. Manual label queueing and print confirmation never change stock. No direct printer integration yet; the preview uses Code 128 B and configurable browser print dimensions (default 50 x 30 mm). Confirm actual physical print before marking a job printed; cancelling the browser dialog leaves it pending. No automatic print confirmation. Long names may be truncated on small labels.
+
+## Automated acceptance
+
+`python -W default -m unittest -v` runs unit tests and HTTP integration tests (test_acceptance.py) in a temporary database; the provider is mocked, no real stock or credits are touched. `python test_acceptance.py` runs just the HTTP workflow. For optional real barcode entry use `python live_test.py` and enter EANs manually; the script automatically checks repeated cache hits, with a temporary database, but successful first lookups spend credits. Use 4710268250975, 5397184119709, 036000291452, 4710268250974. Physical printer and scanner acceptance remain manual.

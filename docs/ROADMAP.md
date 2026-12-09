@@ -25,12 +25,12 @@ Minimize time spent receiving stock. In receiving mode, every intentional scan a
 - M0.2: EAN-DB lookup, persistent SQLite cache, scanner queue, credit display. Live product retrieval demonstrated.
 - M1.1: Local catalogue search and persistent Hungarian name overrides on the existing SQLite database; initial offline vocabulary suggestions and .env configuration. 14/14 regression tests passed on Windows.
 - M2.0: Manual products with valid GTIN, persistent sequential SKUs, lookup by internal SKU, scan-driven receiving, append-only transaction history, reversal and event idempotency. Await acceptance testing.
-- Future catalogue work: richer Hungarian naming, barcode-less products and arbitrary barcode aliases.
-- M3: Label printing, configurable label template, retry failed prints without doubling stock.
+- M3.0: Product detail overrides, barcode-less products, barcode aliases, persistent label jobs, Code 128 browser print preview, manual print confirmation and automated HTTP acceptance. Pending labels cancel on undo. Await acceptance.
+- Future: richer Hungarian naming, direct printer integration and unattended printing after hardware configuration.
 - M4: Invoice import, matching supplier lines to product identities, quantities and cost batches; review uncertain matches.
 - M5: Configurable VAT, markup and rounding rules; preserve price history.
 - M6: Billingo integration, subject to API capabilities and permissions; prevent duplicate exports.
 - M7: Sales, returns, adjustments, reconciliation and exports.
 - M8: Migration from existing inventory software, deployment, access control, backups, restore test.
 
-M3–M8 are proposed implementation milestones, not completed features. No external lookup or translation credits should be spent by automated tests.
+M4–M8 are proposed implementation milestones, not completed features. No external lookup or translation credits should be spent by automated tests.

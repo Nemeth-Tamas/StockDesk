@@ -1,0 +1,56 @@
+"""HTTP acceptance test: real localhost server, temporary DB, simulated EAN-DB."""
+import io,json,os,tempfile,threading,unittest,uuid
+from pathlib import Path
+from unittest.mock import patch
+from urllib.request import urlopen,Request
+from urllib.error import HTTPError
+from http.server import ThreadingHTTPServer
+import app
+
+class Acceptance(unittest.TestCase):
+    def test_full_workflow(self):
+        code='4710268250975'
+        payload={'balance':5247,'product':{'barcode':code,'titles':{'en':'Genius Wired Mouse DX-110'}}}
+        with tempfile.TemporaryDirectory() as tmp, patch.dict(os.environ,{'STOCKDESK_DB':str(Path(tmp)/'test.sqlite3'),'EANDB_API_TOKEN':'mock'},clear=True),patch('app.urlopen',side_effect=lambda *a,**kw:io.BytesIO(json.dumps(payload).encode())) as provider:
+            server=ThreadingHTTPServer(('127.0.0.1',0),app.Handler)
+            thread=threading.Thread(target=server.serve_forever,daemon=True);thread.start()
+            base='http://127.0.0.1:'+str(server.server_port)
+            def call(path,data=None):
+                req=Request(base+path,data=None if data is None else json.dumps(data).encode(),headers={'Content-Type':'application/json'})
+                try:
+                    with urlopen(req,timeout=5) as r:
+                        raw=r.read().decode();return r.status,json.loads(raw) if r.headers.get_content_type()=='application/json' else raw
+                except HTTPError as e:
+                    with e: return e.code,json.loads(e.read())
+            def check(label,condition):
+                self.assertTrue(condition,label);print('PASS '+label,flush=True)
+            try:
+                check('UI and health',call('/')[0]==200 and call('/health')[1]['version']=='3.0.0')
+                status,p=call('/api/lookup?gtin='+code);sku=p['sku']
+                check('Live lookup',status==200 and p['source']=='live' and p['quantity']==0)
+                check('Canonical cache hit',call('/api/lookup?gtin=0'+code)[1]['source']=='cache' and provider.call_count==1)
+                check('Invalid GTIN rejected',call('/api/lookup?gtin=4710268250974')[0]==400)
+                check('Name correction',call('/api/catalogue/name',{'gtin':sku,'name_hu':'Genius DX-120 vezetékes egér'})[0]==200)
+                check('Detail correction',call('/api/catalogue/details',{'code':sku,'brand':'Genius','model':'DX-120','mpn':'31010105106','category':'Egerek'})[0]==200)
+                check('Barcode alias',call('/api/catalogue/alias',{'code':sku,'alias':'CELL-123'})[0]==200 and call('/api/lookup?gtin=CELL-123')[1]['sku']==sku)
+                event=str(uuid.uuid4())
+                status,p=call('/api/receive',{'code':code,'event_id':event});mid=p['movement_id']
+                check('Receiving +1',status==201 and p['quantity']==1)
+                check('Replay safe',call('/api/receive',{'code':sku,'event_id':event})[1]['quantity']==1)
+                check('Distinct scan +1',call('/api/receive',{'code':'CELL-123','event_id':str(uuid.uuid4())})[1]['quantity']==2)
+                check('Lookup does not receive',call('/api/lookup?gtin='+sku)[1]['quantity']==2)
+                jobs=call('/api/labels')[1];check('One label per unique scan',jobs['pending']==2)
+                jid=next(x['id'] for x in jobs['items'] if x['movement_id']==mid)
+                status,page=call('/label?id='+str(jid))
+                check('Printable Code 128 preview',status==200 and '<svg' in page and 'DX-120' in page)
+                check('Undo reverses stock',call('/api/undo',{'movement_id':mid})[1]['quantity']==1)
+                check('Undo cancels pending label',call('/api/labels')[1]['pending']==1)
+                check('Undo replay safe',call('/api/undo',{'movement_id':mid})[1]['quantity']==1)
+                jid=call('/api/labels')[1]['items'][0]['id']
+                check('Print confirmation',call('/api/labels/finish',{'id':jid,'state':'printed'})[0]==200 and call('/api/labels')[1]['pending']==0)
+                check('Manual product without barcode',call('/api/catalogue/create',{'gtin':'','name_hu':'Teszt kábel'})[0]==201)
+                check('Catalogue search',call('/api/catalogue?q=DX-120')[1]['count']==1)
+                check('Only one mocked external lookup',provider.call_count==1)
+            finally: server.shutdown();server.server_close();thread.join(timeout=5)
+
+if __name__=='__main__': unittest.main(verbosity=2)
