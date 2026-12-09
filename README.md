@@ -1,4 +1,4 @@
-# StockDesk M4.1 — Invoice-linked receiving
+# StockDesk M5.0 — Automatic pricing policies
 
 Scanner-first inventory project. Current milestone: editable catalogue and stock receiving.
 
@@ -57,3 +57,7 @@ Import HUF supplier invoices using UTF-8 semicolon CSV with exact header `code;n
 ## M4.1 invoice-linked receiving
 
 Import and review an invoice, then select it in the scanner panel and enter Bevételezés mode. Each scan receives exactly one unit, allocates to the first outstanding matched line in invoice position order (including when different lines have different costs), snapshots its net unit cost, VAT and any already approved gross price, and queues one label in the same transaction. New products can be matched automatically to previously unmatched lines by exact local code or unique stored MPN. Unmatched products and excess units are rejected, with no stock or label change; a new catalogue lookup may still consume one credit. Select general receiving explicitly to receive without an invoice. No retroactive allocation of existing movements. Undo restores the original line capacity and cancels pending labels; historical allocation remains, and relinking an allocated line is blocked even after undo. Price approval remains explicit, not automatically changed by receiving. No sales cost depletion or inventory valuation yet. Use a disposable DB for manual UI tests; the automated suite simulates all invoice and stock operations without live credits.
+
+## M5.0 automatic pricing
+
+Global policy defaults to disabled, 15% markup, 27% selling VAT, and 1 HUF upward rounding. Configure actual business rules before enabling. Product overrides can independently enable or disable automation, specify markup, selling VAT and rounding, or reset to global. Purchase VAT is retained separately; sales VAT is explicitly configurable. First successful invoice-linked receipt on an unpriced line approves its price in the same transaction when effective automation is enabled. Existing approved prices are never silently overwritten; older invoice dates cannot automatically replace prices from newer invoices. Manual approval is still available and can explicitly price older invoices; legacy approvals preserve original semantics. General receipts do not auto-price. Undo restores stock and invoice capacity but retains price approval/history. Same-day approvals follow receipt order. Changing a policy applies only to future unpriced lines; no retroactive revaluation. No automatic tax classification or landed-cost calculation. Run full suite; no live credits used.

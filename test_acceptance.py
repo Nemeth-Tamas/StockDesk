@@ -30,7 +30,7 @@ class Acceptance(unittest.TestCase):
             def check(label,condition):
                 self.assertTrue(condition,label);print('PASS '+label,flush=True)
             try:
-                check('UI and health',call('/')[0]==200 and call('/health')[1]['version']=='4.1.0')
+                check('UI and health',call('/')[0]==200 and call('/health')[1]['version']=='5.0.0')
                 status,p=call('/api/lookup?gtin='+code);sku=p['sku']
                 check('Live lookup',status==200 and p['source']=='live' and p['quantity']==0)
                 check('Canonical cache hit',call('/api/lookup?gtin=0'+code)[1]['source']=='cache' and provider.call_count==1)
@@ -78,6 +78,14 @@ class Acceptance(unittest.TestCase):
                 check('Invoice progress',call('/api/invoices/view?id='+str(iid))[1]['received']==3)
                 check('Invoice undo releases allocation',call('/api/undo',{'movement_id':aid})[1]['allocation']['remaining']==1)
                 check('Invoice undo replay',call('/api/undo',{'movement_id':aid})[1]['allocation']['remaining']==1)
+                check('Automation disabled by default',call('/api/pricing/policy')[1]['enabled'] is False)
+                check('Save global pricing policy',call('/api/pricing/save',{'enabled':True,'markup':'15','round_step':10,'sale_vat_percent':'27'})[0]==200)
+                auto_invoice={**invoice,'number':'TEST-AUTO','csv':'code;name;quantity;net_unit_huf;vat_percent\n4710268250975;Egér;2;2000;0'}
+                s,p=call('/api/invoices/import',auto_invoice);auto_id=p['id']
+                check('Automatic policy preview',p['lines'][0]['policy_gross_huf']==2930 and p['lines'][0]['applied_gross_huf'] is None)
+                s,p=call('/api/receive',{'code':sku,'event_id':str(uuid.uuid4()),'invoice_id':auto_id})
+                check('Automatic price and receipt transaction',s==201 and p['allocation']['approved_gross_huf']==2930 and p['price']['source']=='automatic' and p['price']['vat_percent']=='0' and p['price']['sale_vat_percent']=='27')
+                check('Automatic price once per invoice line',call('/api/receive',{'code':sku,'event_id':str(uuid.uuid4()),'invoice_id':auto_id})[0]==201 and len(call('/api/prices/history?code='+sku)[1]['items'])==2)
                 check('Only one mocked external lookup',provider.call_count==1)
             finally: server.shutdown();server.server_close();thread.join(timeout=5)
 

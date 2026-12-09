@@ -26,6 +26,48 @@ def init(db):
         line_id INTEGER NOT NULL REFERENCES supplier_lines(id),
         net_unit TEXT NOT NULL, vat TEXT NOT NULL, approved_gross_huf INTEGER)""")
     db.execute('CREATE INDEX IF NOT EXISTS allocation_line ON receipt_allocations(line_id)')
+    db.execute("""CREATE TABLE IF NOT EXISTS pricing_policies(
+        scope TEXT PRIMARY KEY, enabled INTEGER NOT NULL CHECK(enabled IN (0,1)),
+        markup TEXT NOT NULL, round_step INTEGER NOT NULL, sale_vat TEXT NOT NULL)""")
+    db.execute("""CREATE TABLE IF NOT EXISTS price_metadata(
+        line_id INTEGER PRIMARY KEY REFERENCES price_history(line_id),
+        sale_vat TEXT NOT NULL, source TEXT NOT NULL CHECK(source IN ('manual','automatic')))""")
+
+DEFAULT_POLICY={'enabled':False,'markup':'15','round_step':1,'sale_vat_percent':'27'}
+
+def policy(db,key=None):
+    if key is not None:
+        row=db.execute('SELECT enabled,markup,round_step,sale_vat FROM pricing_policies WHERE scope=?',('product:'+key,)).fetchone()
+        if row: return {'enabled':bool(row[0]),'markup':row[1],'round_step':row[2],'sale_vat_percent':row[3],'scope':'product'}
+    row=db.execute("SELECT enabled,markup,round_step,sale_vat FROM pricing_policies WHERE scope='global'").fetchone()
+    p={'enabled':bool(row[0]),'markup':row[1],'round_step':row[2],'sale_vat_percent':row[3]} if row else dict(DEFAULT_POLICY)
+    return {**p,'scope':'global'}
+
+def save_policy(db,key,data):
+    if data.get('reset') is True:
+        if key is None: raise ValueError('Csak termékszintű szabály törölhető.')
+        db.execute('DELETE FROM pricing_policies WHERE scope=?',('product:'+key,))
+        return 200,policy(db,key)
+    enabled=data.get('enabled');step=data.get('round_step')
+    if type(enabled) is not bool: raise ValueError('Érvénytelen automatikus árazási állapot.')
+    markup=canonical(decimal_value(data.get('markup'),1000,2))
+    vat=canonical(decimal_value(data.get('sale_vat_percent'),100,2))
+    calculate('0',vat,markup,step)
+    scope='global' if key is None else 'product:'+key
+    db.execute('INSERT INTO pricing_policies VALUES (?,?,?,?,?) ON CONFLICT(scope) DO UPDATE SET enabled=excluded.enabled,markup=excluded.markup,round_step=excluded.round_step,sale_vat=excluded.sale_vat',(scope,int(enabled),markup,step,vat))
+    return 200,policy(db,key)
+
+def auto_price(db,key,lid):
+    rule=policy(db,key)
+    if not rule['enabled']: return None
+    # Never automatically replace an approval for a more recent invoice date.
+    issued=db.execute('SELECT i.issued FROM supplier_lines l JOIN supplier_invoices i ON i.id=l.invoice_id WHERE l.id=?',(lid,)).fetchone()[0]
+    latest=db.execute('SELECT MAX(i.issued) FROM price_history h JOIN supplier_lines l ON l.id=h.line_id JOIN supplier_invoices i ON i.id=l.invoice_id WHERE h.gtin_key=?',(key,)).fetchone()[0]
+    if latest and issued<latest: return None
+    status,p=apply_price(db,lid,rule['markup'],rule['round_step'],rule['sale_vat_percent'],source='automatic')
+    if status not in (200,201): raise ValueError('Automatikus árazás sikertelen.')
+    return p['gross_huf']
+
 
 def received_count(db,lid):
     return db.execute("""SELECT COUNT(*) FROM receipt_allocations a
@@ -57,7 +99,8 @@ def choose_line(db,iid,key,resolve):
     for lid,qty,net,vat in rows:
         if received_count(db,lid)<qty:
             price=db.execute('SELECT gross_huf FROM price_history WHERE line_id=?',(lid,)).fetchone()
-            return 200,(lid,net,vat,price[0] if price else None)
+            gross=price[0] if price else auto_price(db,key,lid)
+            return 200,(lid,net,vat,gross)
     return 409,{'error':'A számlán szereplő teljes mennyiség már beérkezett. Nincs új készletmozgás.'}
 
 def allocate(db,mid,line):
@@ -107,7 +150,7 @@ def match_line(db,code,resolve):
     matches=db.execute("SELECT gtin_key FROM product_details WHERE mpn<>'' AND mpn=? COLLATE NOCASE",(code,)).fetchall()
     return (matches[0][0],'mpn') if len(matches)==1 else (None,None)
 
-def view(db,iid,markup='15',step=1):
+def view(db,iid,markup='15',step=1,sale_vat=None):
     header=db.execute('SELECT id,supplier,number,issued FROM supplier_invoices WHERE id=?',(iid,)).fetchone()
     if not header: return None
     data=dict(zip(('id','supplier','number','issued'),header));data['lines']=[]
@@ -115,7 +158,9 @@ def view(db,iid,markup='15',step=1):
         FROM supplier_lines l LEFT JOIN product_ids p ON p.gtin_key=l.gtin_key
         LEFT JOIN price_history h ON h.line_id=l.id WHERE l.invoice_id=? ORDER BY l.position""",(iid,)):
         lid,pos,code,name,qty,net,vat,key,method,pid,applied,applied_markup,applied_step=row
-        data['lines'].append(dict(id=lid,position=pos,code=code,name=name,quantity=qty,net_unit_huf=net,vat_percent=vat,sku=f'SD-{pid:06d}' if pid else None,match_method=method,suggested_gross_huf=calculate(net,vat,markup,step),applied_gross_huf=applied,applied_markup=applied_markup,applied_round_step=applied_step))
+        rule=policy(db,key)
+        meta=db.execute('SELECT sale_vat,source FROM price_metadata WHERE line_id=?',(lid,)).fetchone()
+        data['lines'].append(dict(id=lid,position=pos,code=code,name=name,quantity=qty,net_unit_huf=net,vat_percent=vat,sku=f'SD-{pid:06d}' if pid else None,match_method=method,suggested_gross_huf=calculate(net,vat if sale_vat is None else sale_vat,markup,step),applied_gross_huf=applied,applied_markup=applied_markup,applied_round_step=applied_step,applied_sale_vat_percent=meta[0] if meta else vat if applied is not None else None,price_source=meta[1] if meta else 'manual' if applied is not None else None,policy=rule,policy_gross_huf=calculate(net,rule['sale_vat_percent'],rule['markup'],rule['round_step'])))
     for l in data['lines']:
         l['received']=received_count(db,l['id']);l['remaining']=l['quantity']-l['received']
     data['expected']=sum(l['quantity'] for l in data['lines'])
@@ -158,23 +203,29 @@ def link(db,lid,code,resolve):
     db.execute("UPDATE supplier_lines SET gtin_key=?,match_method='manual' WHERE id=?",(key,lid))
     return 200,view(db,row[0])
 
-def apply_price(db,lid,markup,step):
+def apply_price(db,lid,markup,step,sale_vat=None,source='manual'):
     markup=canonical(decimal_value(markup,1000,2))
     row=db.execute('SELECT gtin_key,net_unit,vat FROM supplier_lines WHERE id=?',(lid,)).fetchone()
     if not row: return 404,{'error':'Nincs ilyen számlasor.'}
     key,net,vat=row
     if not key: return 409,{'error':'Először rendelj terméket a számlasorhoz.'}
-    gross=calculate(net,vat,markup,step)
+    output_vat=canonical(decimal_value(vat if sale_vat is None else sale_vat,100,2))
+    gross=calculate(net,output_vat,markup,step)
     existing=db.execute('SELECT markup,round_step,gross_huf FROM price_history WHERE line_id=?',(lid,)).fetchone()
     if existing:
-        if existing!=(markup,step,gross): return 409,{'error':'Ez a számlasor már más szabállyal lett árazva.'}
+        meta=db.execute('SELECT sale_vat FROM price_metadata WHERE line_id=?',(lid,)).fetchone()
+        if existing!=(markup,step,gross) or (meta[0] if meta else vat)!=output_vat: return 409,{'error':'Ez a számlasor már más szabállyal lett árazva.'}
         return 200,{'gross_huf':gross,'replayed':True}
     db.execute('INSERT INTO price_history(gtin_key,line_id,net_unit,vat,markup,round_step,gross_huf) VALUES (?,?,?,?,?,?,?)',(key,lid,net,vat,markup,step,gross))
+    db.execute('INSERT INTO price_metadata VALUES (?,?,?)',(lid,output_vat,source))
     return 201,{'gross_huf':gross,'replayed':False}
 
 def current_price(db,key):
     row=db.execute('SELECT net_unit,vat,gross_huf,markup,round_step,line_id FROM price_history WHERE gtin_key=? ORDER BY id DESC LIMIT 1',(key,)).fetchone()
-    return dict(zip(('net_unit_huf','vat_percent','gross_huf','markup','round_step','line_id'),row)) if row else None
+    if not row: return None
+    p=dict(zip(('net_unit_huf','vat_percent','gross_huf','markup','round_step','line_id'),row))
+    meta=db.execute('SELECT sale_vat,source FROM price_metadata WHERE line_id=?',(p['line_id'],)).fetchone()
+    return {**p,'sale_vat_percent':meta[0] if meta else p['vat_percent'],'source':meta[1] if meta else 'manual'}
 
 def list_invoices(db):
     result=[]
@@ -185,4 +236,5 @@ def list_invoices(db):
     return result
 
 def history(db,key):
-    return [dict(zip(('id','net_unit_huf','vat_percent','gross_huf','markup','round_step','line_id','created_at'),r)) for r in db.execute('SELECT id,net_unit,vat,gross_huf,markup,round_step,line_id,created_at FROM price_history WHERE gtin_key=? ORDER BY id DESC LIMIT 100',(key,))]
+    return [dict(zip(('id','net_unit_huf','vat_percent','gross_huf','markup','round_step','line_id','created_at','sale_vat_percent','source'),r)) for r in db.execute("""SELECT h.id,h.net_unit,h.vat,h.gross_huf,h.markup,h.round_step,h.line_id,h.created_at,COALESCE(m.sale_vat,h.vat),COALESCE(m.source,'manual')
+        FROM price_history h LEFT JOIN price_metadata m ON m.line_id=h.line_id WHERE h.gtin_key=? ORDER BY h.id DESC LIMIT 100""",(key,))]

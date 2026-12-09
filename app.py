@@ -50,7 +50,7 @@ def catalogue_product(db, key, p):
     overrides=db.execute('SELECT brand,model,mpn,category FROM product_details WHERE gtin_key=?',(key,)).fetchone()
     local=dict(zip(('brand','model','mpn','category_hu'),overrides)) if overrides else {}
     aliases=[r[0] for r in db.execute('SELECT code FROM barcode_aliases WHERE gtin_key=? ORDER BY code',(key,))]
-    return {**p,'provider_brand':p.get('brand'),**local,'name_hu':name,'name_hu_state':state,'aliases':aliases,'price':invoices.current_price(db,key),**stock_info(db,key)}
+    return {**p,'provider_brand':p.get('brand'),**local,'name_hu':name,'name_hu_state':state,'aliases':aliases,'price':invoices.current_price(db,key),'pricing_policy':invoices.policy(db,key),**stock_info(db,key)}
 
 def save_name(code, name):
     if not scan_code(code) or not isinstance(name,str) or not name.strip() or len(name.strip())>300:
@@ -360,13 +360,20 @@ def invoice_api(path,data):
             if path=='/api/invoices': return 200,{'items':invoices.list_invoices(db)}
             if path=='/api/invoices/view':
                 iid=int(data.get('id',0))
-                p=invoices.view(db,iid,data.get('markup','15'),int(data.get('step',1)))
+                p=invoices.view(db,iid,data.get('markup','15'),int(data.get('step',1)),data.get('sale_vat'))
                 return (200,p) if p else (404,{'error':'Nincs ilyen számla.'})
             if path=='/api/invoices/import':
                 return invoices.import_invoice(db,data.get('supplier'),data.get('number'),data.get('issued'),data.get('csv'),resolve_key)
             if path=='/api/invoices/rematch': return invoices.rematch(db,int(data.get('id',0)),resolve_key)
             if path=='/api/invoices/link': return invoices.link(db,int(data.get('line_id',0)),data.get('code'),resolve_key)
-            if path=='/api/invoices/price': return invoices.apply_price(db,int(data.get('line_id',0)),data.get('markup'),data.get('step'))
+            if path=='/api/invoices/price': return invoices.apply_price(db,int(data.get('line_id',0)),data.get('markup'),data.get('step'),data.get('sale_vat'))
+            if path in ('/api/pricing/policy','/api/pricing/save'):
+                key=None
+                if data.get('code') is not None:
+                    key=resolve_key(db,data.get('code'))
+                    if not key or not db.execute('SELECT 1 FROM products WHERE gtin_key=?',(key,)).fetchone(): return 404,{'error':'Nincs ilyen termék.'}
+                if path=='/api/pricing/policy': return 200,invoices.policy(db,key)
+                return invoices.save_policy(db,key,data)
             if path=='/api/prices/history':
                 key=resolve_key(db,data.get('code'))
                 if not key or not db.execute('SELECT 1 FROM products WHERE gtin_key=?',(key,)).fetchone(): return 404,{'error':'Nincs ilyen termék.'}
@@ -395,8 +402,8 @@ class Handler(BaseHTTPRequestHandler):
                 status,page=get_label(int(args['id'][0]),int(args.get('width',['50'])[0]),int(args.get('height',['30'])[0]))
             except (KeyError,ValueError,IndexError): status,page=400,'Érvénytelen címke.'
             self.send_response(status);self.send_header('Content-Type','text/html; charset=utf-8');self.send_header('Cache-Control','no-store');self.end_headers();self.wfile.write((page if status==200 else markup.escape(page)).encode());return
-        elif parsed.path in ('/api/invoices','/api/invoices/view','/api/prices/history'): status,data=invoice_api(parsed.path,{k:v[0] for k,v in parse_qs(parsed.query).items()})
-        elif parsed.path=='/health': status,data=200,{'status':'ok','version':'4.1.0','mode':'catalogue-receiving-labels-invoices','provider':'EAN-DB'}
+        elif parsed.path in ('/api/invoices','/api/invoices/view','/api/prices/history','/api/pricing/policy'): status,data=invoice_api(parsed.path,{k:v[0] for k,v in parse_qs(parsed.query).items()})
+        elif parsed.path=='/health': status,data=200,{'status':'ok','version':'5.0.0','mode':'catalogue-receiving-labels-invoices','provider':'EAN-DB'}
         else: status,data=404,{'error':'Not found'}
         self.send_json(status,data)
 
@@ -405,7 +412,7 @@ class Handler(BaseHTTPRequestHandler):
 
     def do_POST(self):
         path=urlsplit(self.path).path
-        if path not in ('/api/catalogue/name','/api/catalogue/create','/api/catalogue/details','/api/catalogue/alias','/api/receive','/api/undo','/api/labels/queue','/api/labels/finish','/api/invoices/import','/api/invoices/rematch','/api/invoices/link','/api/invoices/price'):
+        if path not in ('/api/catalogue/name','/api/catalogue/create','/api/catalogue/details','/api/catalogue/alias','/api/receive','/api/undo','/api/labels/queue','/api/labels/finish','/api/invoices/import','/api/invoices/rematch','/api/invoices/link','/api/invoices/price','/api/pricing/save'):
             return self.send_json(404,{'error':'Not found'})
         if self.headers.get_content_type()!='application/json':
             return self.send_json(415,{'error':'JSON required'})
@@ -432,7 +439,7 @@ if __name__=='__main__':
 
     host=os.environ.get('STOCKDESK_HOST','127.0.0.1'); port=int(os.environ.get('STOCKDESK_PORT','18787'))
     server=ThreadingHTTPServer((host,port),Handler)
-    print(f'StockDesk M4.1: http://{host}:{port}',flush=True)
+    print(f'StockDesk M5.0: http://{host}:{port}',flush=True)
     try:
         server.serve_forever()
     except KeyboardInterrupt:
