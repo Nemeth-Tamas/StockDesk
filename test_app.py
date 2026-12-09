@@ -4,7 +4,8 @@ from urllib.error import HTTPError,URLError
 from concurrent.futures import ThreadPoolExecutor
 from pathlib import Path
 from contextlib import closing
-from app import lookup, valid_gtin, load_env, save_name, catalogue_search
+from app import lookup, valid_gtin, load_env, save_name, catalogue_search, create_product, receive, undo_movement, movement_history
+import uuid
 CODE='4710268250975'
 BODY={'balance':4999,'product':{'barcode':CODE,'titles':{'en':'Example mouse','hu':'Példa egér'},'manufacturer':{'titles':{'en':'Example'}},'categories':[{'id':'1','titles':{'en':'Mice'}}]}}
 def response(body=BODY): return io.BytesIO(json.dumps(body).encode())
@@ -80,6 +81,58 @@ class Tests(unittest.TestCase):
             self.assertEqual(save_name(CODE,'')[0],400)
             self.assertEqual(save_name(CODE,'Új egér')[0],404)
             self.assertEqual(save_name('bad','egér')[0],400)
+            req.assert_not_called()
+    def test_manual_product(self):
+        with patch('app.urlopen') as req:
+            s,p=create_product(CODE,'Teszt egér','Teszt')
+            self.assertEqual(s,201);self.assertEqual(p['quantity'],0);self.assertEqual(p['sku'],'SD-000001')
+            self.assertEqual(create_product('0'+CODE,'Duplikált')[0],409)
+            self.assertEqual(create_product('123','Hibás')[0],400)
+            self.assertEqual(lookup(p['sku'])[1]['name_hu'],'Teszt egér')
+            self.assertEqual(catalogue_search(p['sku'])[1]['count'],1)
+            req.assert_not_called()
+    def test_receive_and_undo(self):
+        with patch('app.urlopen',return_value=response()) as req:
+            event=str(uuid.uuid4())
+            s,p=receive(CODE,event)
+            self.assertEqual(s,201);self.assertEqual(p['quantity'],1)
+            sku=p['sku'];mid=p['movement_id']
+            self.assertEqual(receive(sku,event)[1]['quantity'],1)
+            self.assertEqual(receive('5397184119709',event)[0],409)
+            self.assertEqual(receive('0'+CODE,str(uuid.uuid4()))[1]['quantity'],2)
+            self.assertEqual(lookup(sku)[1]['quantity'],2)
+            s,p=undo_movement(mid);self.assertEqual(s,201);self.assertEqual(p['quantity'],1)
+            self.assertEqual(undo_movement(mid)[1]['quantity'],1)
+            self.assertTrue(receive(CODE,event)[1]['undone'])
+            self.assertEqual(len(movement_history()[1]['items']),3)
+            self.assertEqual(undo_movement(p['movement_id'])[0],404)
+            req.assert_called_once()
+    def test_receive_invalid(self):
+        with patch('app.urlopen') as req:
+            self.assertEqual(receive(CODE,'bad')[0],400)
+            self.assertEqual(receive('123',str(uuid.uuid4()))[0],400)
+            self.assertEqual(receive('SD-999999',str(uuid.uuid4()))[0],404)
+            self.assertEqual(movement_history()[1]['items'],[])
+            req.assert_not_called()
+    def test_receive_unknown(self):
+        err=HTTPError('https://ean-db.com',404,'Not found',{},response({'error':{'code':404}}))
+        with patch('app.urlopen',side_effect=err):
+            self.assertEqual(receive(CODE,str(uuid.uuid4()))[0],404)
+            self.assertEqual(movement_history()[1]['items'],[])
+    def test_concurrent_receive_replay(self):
+        create_product(CODE,'Teszt')
+        event=str(uuid.uuid4())
+        with patch('app.urlopen') as req, ThreadPoolExecutor(max_workers=4) as pool:
+            result=list(pool.map(lambda _:receive(CODE,event),range(4)))
+            self.assertEqual(sorted(s for s,p in result),[200,200,200,201])
+            self.assertEqual(lookup(CODE)[1]['quantity'],1)
+            req.assert_not_called()
+    def test_concurrent_distinct_scans(self):
+        create_product(CODE,'Teszt')
+        with patch('app.urlopen') as req, ThreadPoolExecutor(max_workers=4) as pool:
+            result=list(pool.map(lambda _:receive(CODE,str(uuid.uuid4())),range(4)))
+            self.assertEqual([s for s,p in result],[201]*4)
+            self.assertEqual(lookup(CODE)[1]['quantity'],4)
             req.assert_not_called()
 if __name__=='__main__':unittest.main()
 

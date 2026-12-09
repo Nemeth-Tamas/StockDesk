@@ -23,9 +23,9 @@ Minimize time spent receiving stock. In receiving mode, every intentional scan a
 ## Milestones
 
 - M0.2: EAN-DB lookup, persistent SQLite cache, scanner queue, credit display. Live product retrieval demonstrated.
-- M1.1: Local catalogue search and persistent Hungarian name overrides on the existing SQLite database; initial offline vocabulary suggestions and .env configuration. Await local acceptance testing.
-- M1.2–M1.3: Improve Hungarian naming, add manual products and barcode aliases. Verify offline lookup after restart.
-- M2: Scan-driven receiving, internal SKU generation, transaction history, undo/reversal, safeguards against duplicate delivery of a scan event. Distinct lookup/receiving modes.
+- M1.1: Local catalogue search and persistent Hungarian name overrides on the existing SQLite database; initial offline vocabulary suggestions and .env configuration. 14/14 regression tests passed on Windows.
+- M2.0: Manual products with valid GTIN, persistent sequential SKUs, lookup by internal SKU, scan-driven receiving, append-only transaction history, reversal and event idempotency. Await acceptance testing.
+- Future catalogue work: richer Hungarian naming, barcode-less products and arbitrary barcode aliases.
 - M3: Label printing, configurable label template, retry failed prints without doubling stock.
 - M4: Invoice import, matching supplier lines to product identities, quantities and cost batches; review uncertain matches.
 - M5: Configurable VAT, markup and rounding rules; preserve price history.
@@ -33,4 +33,4 @@ Minimize time spent receiving stock. In receiving mode, every intentional scan a
 - M7: Sales, returns, adjustments, reconciliation and exports.
 - M8: Migration from existing inventory software, deployment, access control, backups, restore test.
 
-M1–M8 are proposed implementation milestones, not completed features. No external lookup or translation credits should be spent by automated tests.
+M3–M8 are proposed implementation milestones, not completed features. No external lookup or translation credits should be spent by automated tests.

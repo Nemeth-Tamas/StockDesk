@@ -5,6 +5,8 @@ from pathlib import Path
 from urllib.parse import urlsplit, parse_qs
 from urllib.request import Request, urlopen
 from urllib.error import HTTPError, URLError
+from contextlib import closing
+import uuid
 
 ORIGIN = 'https://ean-db.com/api/v2/product/'
 PAGE = Path(__file__).with_name('index.html')
@@ -42,7 +44,7 @@ def suggested_hu(p):
 def catalogue_product(db, key, p):
     row = db.execute('SELECT name_hu FROM local_names WHERE gtin_key=?',(key,)).fetchone()
     name, state = (row[0],'approved') if row else suggested_hu(p)
-    return {**p,'name_hu':name,'name_hu_state':state}
+    return {**p,'name_hu':name,'name_hu_state':state,**stock_info(db,key)}
 
 def save_name(code, name):
     if not isinstance(code,str) or not valid_gtin(code) or not isinstance(name,str) or not name.strip() or len(name.strip())>300:
@@ -69,7 +71,7 @@ def catalogue_search(query=''):
                 items=[]
                 for key,payload in rows:
                     p=catalogue_product(db,key,json.loads(payload))
-                    haystack=' '.join(str(p.get(k) or '') for k in ('title','name_hu','barcode','brand')).casefold()+' '+key
+                    haystack=' '.join(str(p.get(k) or '') for k in ('title','name_hu','barcode','brand','sku')).casefold()+' '+key
                     if query.strip().casefold() in haystack: items.append(p)
                 return 200,{'items':items[:100],'count':len(items),'total':len(rows)}
             finally: db.close()
@@ -101,12 +103,103 @@ def connect():
     db.execute('CREATE TABLE IF NOT EXISTS products (gtin_key TEXT PRIMARY KEY, payload TEXT NOT NULL, fetched_at TEXT DEFAULT CURRENT_TIMESTAMP)')
     db.execute('CREATE TABLE IF NOT EXISTS settings (key TEXT PRIMARY KEY, value TEXT NOT NULL)')
     db.execute('CREATE TABLE IF NOT EXISTS local_names (gtin_key TEXT PRIMARY KEY, name_hu TEXT NOT NULL, FOREIGN KEY(gtin_key) REFERENCES products(gtin_key))')
+    db.execute('CREATE TABLE IF NOT EXISTS product_ids (id INTEGER PRIMARY KEY AUTOINCREMENT, gtin_key TEXT NOT NULL UNIQUE REFERENCES products(gtin_key))')
+    db.execute('CREATE TABLE IF NOT EXISTS movements (id INTEGER PRIMARY KEY AUTOINCREMENT, event_id TEXT NOT NULL UNIQUE, gtin_key TEXT NOT NULL REFERENCES products(gtin_key), delta INTEGER NOT NULL CHECK(delta IN (-1,1)), reversal_of INTEGER UNIQUE REFERENCES movements(id), created_at TEXT NOT NULL DEFAULT CURRENT_TIMESTAMP, CHECK((delta=1 AND reversal_of IS NULL) OR (delta=-1 AND reversal_of IS NOT NULL)))')
+    db.execute('CREATE INDEX IF NOT EXISTS movement_product ON movements(gtin_key)')
+    db.execute('INSERT INTO product_ids(gtin_key) SELECT gtin_key FROM products WHERE NOT EXISTS (SELECT 1 FROM product_ids WHERE product_ids.gtin_key=products.gtin_key) ORDER BY fetched_at,gtin_key')
+    db.commit()
     return db
+
+def stock_info(db,key):
+    row=db.execute('SELECT id FROM product_ids WHERE gtin_key=?',(key,)).fetchone()
+    if not row:
+        row=(db.execute('INSERT INTO product_ids(gtin_key) VALUES (?)',(key,)).lastrowid,)
+    qty=db.execute('SELECT COALESCE(SUM(delta),0) FROM movements WHERE gtin_key=?',(key,)).fetchone()[0]
+    return {'sku':f'SD-{row[0]:06d}','quantity':qty}
+
+def resolve_key(db, code):
+    if not isinstance(code,str): return None
+    if valid_gtin(code): return code.zfill(14)
+    match=re.fullmatch(r'SD-([0-9]{6,12})',code.upper())
+    if not match: return None
+    row=db.execute('SELECT gtin_key FROM product_ids WHERE id=?',(int(match[1]),)).fetchone()
+    return row[0] if row else None
+
+def create_product(code,name,brand=''):
+    if not isinstance(code,str) or not valid_gtin(code) or not isinstance(name,str) or not 1<=len(name.strip())<=300 or not isinstance(brand,str) or len(brand.strip())>100:
+        return 400,{'error':'Érvényes GTIN, 1–300 karakteres név és legfeljebb 100 karakteres márka szükséges.'}
+    key=code.zfill(14)
+    p={'barcode':code,'title':name.strip(),'brand':brand.strip() or None,'categories':[],'related_brands':[],'provider':'Manual','title_hu_provider':None}
+    try:
+        with LOCK, closing(connect()) as db, db:
+            if db.execute('SELECT 1 FROM products WHERE gtin_key=?',(key,)).fetchone(): return 409,{'error':'Ez a vonalkód már szerepel a katalógusban.'}
+            db.execute('INSERT INTO products(gtin_key,payload) VALUES (?,?)',(key,json.dumps(p,ensure_ascii=False)))
+            db.execute('INSERT INTO local_names(gtin_key,name_hu) VALUES (?,?)',(key,name.strip()))
+            result=catalogue_product(db,key,p)
+            return 201,result
+    except (sqlite3.Error,OSError,ValueError): return 500,{'error':'A termék mentése sikertelen.'}
+
+def valid_event(event):
+    try: return isinstance(event,str) and str(uuid.UUID(event))==event
+    except (ValueError,TypeError,AttributeError): return False
+
+def movement_result(db,row,replayed=False):
+    mid,event,key,delta,rev,created=row
+    p=catalogue_product(db,key,json.loads(db.execute('SELECT payload FROM products WHERE gtin_key=?',(key,)).fetchone()[0]))
+    undone=bool(db.execute('SELECT 1 FROM movements WHERE reversal_of=?',(mid,)).fetchone())
+    return {**p,'movement_id':mid,'event_id':event,'delta':delta,'reversal_of':rev,'created_at':created,'replayed':replayed,'undone':undone}
+
+MOVEMENT_FIELDS='id,event_id,gtin_key,delta,reversal_of,created_at'
+
+def receive(code,event):
+    if not valid_event(event) or not isinstance(code,str) or not (valid_gtin(code) or re.fullmatch(r'SD-[0-9]{6,12}',code.upper())):
+        return 400,{'error':'Érvénytelen vonalkód vagy eseményazonosító.'}
+    try:
+        # Check replay before touching the provider. Never hold LOCK across lookup().
+        with LOCK, closing(connect()) as db:
+            key=resolve_key(db,code)
+            row=db.execute('SELECT '+MOVEMENT_FIELDS+' FROM movements WHERE event_id=?',(event,)).fetchone()
+            if row:
+                if row[2]!=key or row[3]!=1: return 409,{'error':'Az eseményazonosító már használatban van.'}
+                return 200,movement_result(db,row,True)
+        status,p=lookup(code)
+        if status!=200: return status,p
+        key=p['barcode'].zfill(14)
+        with LOCK, closing(connect()) as db, db:
+            db.execute('BEGIN IMMEDIATE')
+            row=db.execute('SELECT '+MOVEMENT_FIELDS+' FROM movements WHERE event_id=?',(event,)).fetchone()
+            if row:
+                if row[2]!=key or row[3]!=1: return 409,{'error':'Az eseményazonosító már használatban van.'}
+                return 200,movement_result(db,row,True)
+            mid=db.execute('INSERT INTO movements(event_id,gtin_key,delta) VALUES (?,?,1)',(event,key)).lastrowid
+            row=db.execute('SELECT '+MOVEMENT_FIELDS+' FROM movements WHERE id=?',(mid,)).fetchone()
+            return 201,{**movement_result(db,row),'source':p['source'],'balance':p['balance'],'balance_is_last_known':p['balance_is_last_known'],'elapsed_ms':p['elapsed_ms'],'scanned_gtin':code}
+    except (sqlite3.Error,OSError,ValueError): return 500,{'error':'A bevételezés sikertelen. Ellenőrizd a mozgásnaplót, mielőtt újra beolvasod.'}
+
+def undo_movement(mid):
+    if type(mid) is not int or mid<=0: return 400,{'error':'Érvénytelen mozgásazonosító.'}
+    try:
+        with LOCK, closing(connect()) as db, db:
+            db.execute('BEGIN IMMEDIATE')
+            row=db.execute('SELECT '+MOVEMENT_FIELDS+' FROM movements WHERE id=?',(mid,)).fetchone()
+            if not row or row[3]!=1: return 404,{'error':'A bevételezés nem található.'}
+            reversal=db.execute('SELECT '+MOVEMENT_FIELDS+' FROM movements WHERE reversal_of=?',(mid,)).fetchone()
+            if reversal: return 200,movement_result(db,reversal,True)
+            new_id=db.execute('INSERT INTO movements(event_id,gtin_key,delta,reversal_of) VALUES (?,?,-1,?)',(str(uuid.uuid4()),row[2],mid)).lastrowid
+            reversal=db.execute('SELECT '+MOVEMENT_FIELDS+' FROM movements WHERE id=?',(new_id,)).fetchone()
+            return 201,movement_result(db,reversal)
+    except (sqlite3.Error,OSError,ValueError): return 500,{'error':'A visszavonás sikertelen.'}
+
+def movement_history():
+    try:
+        with LOCK, closing(connect()) as db:
+            rows=db.execute('SELECT '+MOVEMENT_FIELDS+' FROM movements ORDER BY id DESC LIMIT 100').fetchall()
+            return 200,{'items':[movement_result(db,r) for r in rows]}
+    except (sqlite3.Error,OSError,ValueError): return 500,{'error':'A mozgásnapló nem tölthető be.'}
 
 def lookup(code):
     start=time.monotonic()
-    if not valid_gtin(code): return 400, {'error':'Invalid GTIN length or check digit. Scan the EAN/UPC on the box.'}
-    key=code.zfill(14)
+    if not isinstance(code,str) or not (valid_gtin(code) or re.fullmatch(r'SD-[0-9]{6,12}',code.upper())): return 400, {'error':'Érvénytelen GTIN vagy belső cikkszám.'}
     def result(p, source, balance):
         return 200,{**p,'scanned_gtin':code,'source':source,'balance':balance,'balance_is_last_known':source=='cache','elapsed_ms':round((time.monotonic()-start)*1000)}
     # Serialize cache check and paid request, avoiding duplicate charges on simultaneous scans.
@@ -114,6 +207,8 @@ def lookup(code):
         with LOCK:
             db=connect()
             try:
+                key=resolve_key(db,code)
+                if key is None: return 404,{'error':'Ismeretlen belső cikkszám.'}
                 row=db.execute('SELECT payload FROM products WHERE gtin_key=?',(key,)).fetchone()
                 last=db.execute("SELECT value FROM settings WHERE key='balance'").fetchone()
                 balance=int(last[0]) if last else None
@@ -143,8 +238,9 @@ def lookup(code):
                     balance=body['balance']
                     db.execute("INSERT OR REPLACE INTO settings(key,value) VALUES ('balance',?)",(str(balance),))
                 db.execute('INSERT INTO products(gtin_key,payload) VALUES (?,?)',(key,json.dumps(p,ensure_ascii=False)))
+                product=catalogue_product(db,key,p)
                 db.commit()
-                return result(catalogue_product(db,key,p),'live',balance)
+                return result(product,'live',balance)
             finally: db.close()
     except (sqlite3.Error,ValueError,OSError):
         return 500,{'error':'Local cache could not be read or saved. Check database permissions before retrying.'}
@@ -160,7 +256,8 @@ class Handler(BaseHTTPRequestHandler):
             code=parse_qs(parsed.query).get('gtin',[''])[0].strip()
             status,data=lookup(code)
         elif parsed.path=='/api/catalogue': status,data=catalogue_search(parse_qs(parsed.query).get('q',[''])[0])
-        elif parsed.path=='/health': status,data=200,{'status':'ok','version':'1.1.1','mode':'catalogue-only','provider':'EAN-DB'}
+        elif parsed.path=='/api/movements': status,data=movement_history()
+        elif parsed.path=='/health': status,data=200,{'status':'ok','version':'2.0.0','mode':'catalogue-and-receiving','provider':'EAN-DB'}
         else: status,data=404,{'error':'Not found'}
         self.send_json(status,data)
 
@@ -168,7 +265,8 @@ class Handler(BaseHTTPRequestHandler):
         self.send_response(status); self.send_header('Content-Type','application/json; charset=utf-8'); self.send_header('Cache-Control','no-store'); self.end_headers(); self.wfile.write(json.dumps(data,ensure_ascii=False).encode())
 
     def do_POST(self):
-        if urlsplit(self.path).path!='/api/catalogue/name':
+        path=urlsplit(self.path).path
+        if path not in ('/api/catalogue/name','/api/catalogue/create','/api/receive','/api/undo'):
             return self.send_json(404,{'error':'Not found'})
         if self.headers.get_content_type()!='application/json':
             return self.send_json(415,{'error':'JSON required'})
@@ -179,7 +277,10 @@ class Handler(BaseHTTPRequestHandler):
             if not isinstance(data,dict): raise ValueError()
         except (ValueError,TypeError):
             return self.send_json(400,{'error':'Invalid request'})
-        status,p=save_name(data.get('gtin'),data.get('name_hu'))
+        if path=='/api/catalogue/name': status,p=save_name(data.get('gtin'),data.get('name_hu'))
+        elif path=='/api/catalogue/create': status,p=create_product(data.get('gtin'),data.get('name_hu'),data.get('brand',''))
+        elif path=='/api/receive': status,p=receive(data.get('code'),data.get('event_id'))
+        else: status,p=undo_movement(data.get('movement_id'))
         self.send_json(status,p)
 
 if __name__=='__main__':
@@ -187,7 +288,7 @@ if __name__=='__main__':
 
     host=os.environ.get('STOCKDESK_HOST','127.0.0.1'); port=int(os.environ.get('STOCKDESK_PORT','18787'))
     server=ThreadingHTTPServer((host,port),Handler)
-    print(f'StockDesk M1.1.1: http://{host}:{port}',flush=True)
+    print(f'StockDesk M2.0: http://{host}:{port}',flush=True)
     try:
         server.serve_forever()
     except KeyboardInterrupt:
