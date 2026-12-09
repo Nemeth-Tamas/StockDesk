@@ -87,6 +87,9 @@ def preview(iid):
     p['rows']=rows
     p['warnings']=['Csak a tényleges készletárukat jelöld ki. Szolgáltatás is lehet darab alapú. Ellenőrizd az eredeti számlát.','A tételekben nincs igazolt EAN. Csak ellenőrzött vonalkódot adj meg. Sztornó, jóváírás és deviza nem támogatott; a szállítási költséget nem osztjuk szét.']
     p['fingerprint']=hashlib.sha256(json.dumps({k:v for k,v in p.items() if k!='warnings'},sort_keys=True,ensure_ascii=False,separators=(',',':')).encode()).hexdigest()
+    # Keep M6.1 fingerprints compatible; use a stable partner ID only if present.
+    try: p['partner_id']=positive_id(data['partner'].get('id'))
+    except ValueError: p['partner_id']=None
     return p
 def prepare_import(p,selection):
     if not isinstance(selection,list) or not 1<=len(selection)<=1000: raise ValueError('Válassz legalább egy készlettételt.')
@@ -115,9 +118,31 @@ def import_local(db,p,selection,resolve):
     if previous:
         if previous[1:]!=(p['fingerprint'],digest): return 409,{'error':'A Billingo számla már importálva van; eltérő tartalom vagy kijelölés.'}
         return 200,invoices.view(db,previous[0])
+    # Explicit memory opt-in; validate every requested association before any write.
+    identity=(org,p['partner_id']) if p.get('partner_id') else None
+    requested={}
+    row_by_pos={r['position']:r for r in p['rows']}
+    for entry in selection:
+        remember=entry.get('remember',False)
+        if type(remember) is not bool: raise ValueError('Érvénytelen megjegyzési beállítás.')
+        if not remember: continue
+        name=row_by_pos[entry['position']]['name']
+        code=entry.get('code','').strip()
+        key=resolve(db,code)
+        if not key or not db.execute('SELECT 1 FROM products WHERE gtin_key=?',(key,)).fetchone():
+            return 409,{'error':'Megjegyzéshez előbb azonosítsd a terméket a helyi katalógusban.'}
+        status,error=invoices.check_memory(db,identity,name,key)
+        if status!=200: return status,error
+        normalized=invoices.description_key(name)
+        if normalized in requested and requested[normalized][1]!=key:
+            return 409,{'error':'Azonos szállítói megnevezéshez eltérő termékeket választottál.'}
+        requested[normalized]=(name,key)
     status,result=invoices.import_invoice(db,p['supplier'],p['number'],p['issued'],raw,resolve)
     if status not in (200,201): return status,result
     existing=db.execute('SELECT organization_id,spending_id FROM billingo_imports WHERE invoice_id=?',(result['id'],)).fetchone()
     if existing: return 409,{'error':'A helyi számla már más Billingo dokumentumhoz kapcsolódik.'}
     db.execute('INSERT INTO billingo_imports VALUES (?,?,?,?,?)',(org,iid,result['id'],p['fingerprint'],digest))
-    return status,result
+    if identity:
+        db.execute('INSERT INTO invoice_supplier_identity VALUES (?,?,?)',(result['id'],*identity))
+        for name,key in requested.values(): invoices.remember_product(db,identity,name,key)
+    return status,invoices.view(db,result['id'])

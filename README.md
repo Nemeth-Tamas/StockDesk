@@ -1,4 +1,4 @@
-# StockDesk M6.1 — Billingo incoming invoice import
+# StockDesk M6.2 — Supplier matching memory
 
 Scanner-first inventory project. Current milestone: editable catalogue and stock receiving.
 
@@ -71,3 +71,7 @@ Billingo probe: use a V3 read-only API key if available; optionally set BILLINGO
 ## M6.1 Billingo incoming invoice import
 
 Live capability probe confirmed items on GET /spendings/{id}. Set BILLINGO_API_KEY in private .env, restart, open Billingo bejövő számlák, search/paginate, preview one invoice, explicitly select inventory lines, optionally enter verified EAN/SKU, then import. No changes are made to Billingo. HUF only; supported whole-unit labels (db, darab, piece, pcs), positive net line amounts, numeric VAT strings or explicit percent; special VAT, negative/zero costs, fractional or unsupported units are excluded. Compare against original invoice before confirming; no reliable line-nature field or barcode was observed. Effective unit cost uses net_price/quantity and exact four-decimal representability. Import refetches preview and rejects changed fingerprint; organization+spending ID prevents duplicate imports, including conflicting selections. No automatic import, foreign currency conversion, credit-note processing, supplier mapping or outbound Billingo writes. Select all intended stock lines before confirming; adding omitted lines later requires a future correction workflow. Local unauthenticated prototype; keep loopback binding. Tests mock all external calls.
+
+## M6.2 supplier matching memory
+
+Billingo partner ID plus organization ID scope exact description associations (NFC and whitespace normalization only; case, punctuation and variants preserved). Preview shows prior confirmed SKU suggestions but never auto-selects stock lines. Explicitly opt into remembering a verified local SKU during import or line linking. Linking now supports scanning an unknown valid GTIN through the usual lookup/cache, then explicit product confirmation; lookup alone never receives. One paid lookup may be used for a new GTIN. Conflicting memories are rejected, not overwritten; forget an existing suggestion from the local invoice and confirm a new link. Forgetting does not change existing invoices. Missing stable partner identity disables learning; pre-M6.2 imported invoices retain all data but have no saved identity, so learning is available on newly imported invoices. Existing M6.1 fingerprints remain compatible. Import replay does not apply new memory opt-ins. No fuzzy matching, automatic stock selection or Billingo writes. Run all tests; live credentials are not required.

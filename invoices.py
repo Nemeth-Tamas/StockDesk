@@ -1,5 +1,5 @@
 """HUF invoice import, explicit matching, and auditable decimal pricing."""
-import csv, io, json, hashlib, re
+import csv, io, json, hashlib, re, unicodedata
 from decimal import Decimal, InvalidOperation, ROUND_CEILING
 from datetime import date
 
@@ -26,6 +26,14 @@ def init(db):
         line_id INTEGER NOT NULL REFERENCES supplier_lines(id),
         net_unit TEXT NOT NULL, vat TEXT NOT NULL, approved_gross_huf INTEGER)""")
     db.execute('CREATE INDEX IF NOT EXISTS allocation_line ON receipt_allocations(line_id)')
+    db.execute("""CREATE TABLE IF NOT EXISTS invoice_supplier_identity(
+        invoice_id INTEGER PRIMARY KEY REFERENCES supplier_invoices(id),
+        organization_id INTEGER NOT NULL, partner_id INTEGER NOT NULL)""")
+    db.execute("""CREATE TABLE IF NOT EXISTS supplier_product_memory(
+        organization_id INTEGER NOT NULL, partner_id INTEGER NOT NULL,
+        description TEXT NOT NULL, gtin_key TEXT NOT NULL REFERENCES products(gtin_key),
+        created_at TEXT NOT NULL DEFAULT CURRENT_TIMESTAMP,
+        PRIMARY KEY(organization_id,partner_id,description))""")
     db.execute("""CREATE TABLE IF NOT EXISTS billingo_imports(
         organization_id INTEGER NOT NULL, spending_id INTEGER NOT NULL,
         invoice_id INTEGER NOT NULL UNIQUE REFERENCES supplier_invoices(id),
@@ -73,6 +81,39 @@ def auto_price(db,key,lid):
     if status not in (200,201): raise ValueError('Automatikus árazás sikertelen.')
     return p['gross_huf']
 
+
+def description_key(name):
+    # Preserve case, punctuation, digits and variant identifiers.
+    return ' '.join(unicodedata.normalize('NFC',name).split())
+
+def supplier_identity(db,iid):
+    return db.execute('SELECT organization_id,partner_id FROM invoice_supplier_identity WHERE invoice_id=?',(iid,)).fetchone()
+
+def memory_suggestion(db,identity,name):
+    if not identity: return None
+    row=db.execute("""SELECT m.gtin_key,p.id,x.payload,n.name_hu
+        FROM supplier_product_memory m JOIN product_ids p ON p.gtin_key=m.gtin_key
+        JOIN products x ON x.gtin_key=m.gtin_key LEFT JOIN local_names n ON n.gtin_key=m.gtin_key
+        WHERE m.organization_id=? AND m.partner_id=? AND m.description=?""",(*identity,description_key(name))).fetchone()
+    if not row: return None
+    return {'sku':f'SD-{row[1]:06d}','name':row[3] or json.loads(row[2]).get('title') or row[0]}
+
+def check_memory(db,identity,name,key):
+    if not identity: return 409,{'error':'Ehhez a számlához nincs igazolt Billingo szállítóazonosító.'}
+    existing=db.execute('SELECT gtin_key FROM supplier_product_memory WHERE organization_id=? AND partner_id=? AND description=?',(*identity,description_key(name))).fetchone()
+    if existing and existing[0]!=key: return 409,{'error':'Ehhez a szállítói megnevezéshez más termék van mentve. Töröld a régi párosítást, vagy mentsd csak ezt a számlasort.'}
+    return 200,{}
+
+def remember_product(db,identity,name,key):
+    db.execute('INSERT OR IGNORE INTO supplier_product_memory(organization_id,partner_id,description,gtin_key) VALUES (?,?,?,?)',(*identity,description_key(name),key))
+
+def forget_memory(db,lid):
+    row=db.execute('SELECT invoice_id,name FROM supplier_lines WHERE id=?',(lid,)).fetchone()
+    if not row: return 404,{'error':'Nincs ilyen számlasor.'}
+    identity=supplier_identity(db,row[0])
+    if not identity: return 409,{'error':'Nincs igazolt szállítóazonosító.'}
+    db.execute('DELETE FROM supplier_product_memory WHERE organization_id=? AND partner_id=? AND description=?',(*identity,description_key(row[1])))
+    return 200,view(db,row[0])
 
 def received_count(db,lid):
     return db.execute("""SELECT COUNT(*) FROM receipt_allocations a
@@ -166,7 +207,10 @@ def view(db,iid,markup='15',step=1,sale_vat=None):
         rule=policy(db,key)
         meta=db.execute('SELECT sale_vat,source FROM price_metadata WHERE line_id=?',(lid,)).fetchone()
         data['lines'].append(dict(id=lid,position=pos,code=code,name=name,quantity=qty,net_unit_huf=net,vat_percent=vat,sku=f'SD-{pid:06d}' if pid else None,match_method=method,suggested_gross_huf=calculate(net,vat if sale_vat is None else sale_vat,markup,step),applied_gross_huf=applied,applied_markup=applied_markup,applied_round_step=applied_step,applied_sale_vat_percent=meta[0] if meta else vat if applied is not None else None,price_source=meta[1] if meta else 'manual' if applied is not None else None,policy=rule,policy_gross_huf=calculate(net,rule['sale_vat_percent'],rule['markup'],rule['round_step'])))
+    identity=supplier_identity(db,iid)
+    data['can_remember']=identity is not None
     for l in data['lines']:
+        l['memory_suggestion']=memory_suggestion(db,identity,l['name'])
         l['received']=received_count(db,l['id']);l['remaining']=l['quantity']-l['received']
     data['expected']=sum(l['quantity'] for l in data['lines'])
     data['received']=sum(l['received'] for l in data['lines'])
@@ -199,12 +243,18 @@ def rematch(db,iid,resolve):
         if key: db.execute('UPDATE supplier_lines SET gtin_key=?,match_method=? WHERE id=?',(key,method,lid))
     return 200,view(db,iid)
 
-def link(db,lid,code,resolve):
-    row=db.execute('SELECT invoice_id FROM supplier_lines WHERE id=?',(lid,)).fetchone()
+def link(db,lid,code,resolve,remember=False):
+    if type(remember) is not bool: raise ValueError('Érvénytelen megjegyzési beállítás.')
+    row=db.execute('SELECT invoice_id,name FROM supplier_lines WHERE id=?',(lid,)).fetchone()
     if not row: return 404,{'error':'Nincs ilyen számlasor.'}
     if db.execute('SELECT 1 FROM price_history WHERE line_id=?',(lid,)).fetchone() or db.execute('SELECT 1 FROM receipt_allocations WHERE line_id=?',(lid,)).fetchone(): return 409,{'error':'Az árazott vagy már bevételezett sor nem kapcsolható át.'}
     key=resolve(db,code)
     if not key or not db.execute('SELECT 1 FROM products WHERE gtin_key=?',(key,)).fetchone(): return 404,{'error':'A helyi termék nem található.'}
+    if remember:
+        identity=supplier_identity(db,row[0])
+        status,error=check_memory(db,identity,row[1],key)
+        if status!=200: return status,error
+        remember_product(db,identity,row[1],key)
     db.execute("UPDATE supplier_lines SET gtin_key=?,match_method='manual' WHERE id=?",(key,lid))
     return 200,view(db,row[0])
 

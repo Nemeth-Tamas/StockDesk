@@ -367,7 +367,8 @@ def invoice_api(path,data):
             if path=='/api/invoices/import':
                 return invoices.import_invoice(db,data.get('supplier'),data.get('number'),data.get('issued'),data.get('csv'),resolve_key)
             if path=='/api/invoices/rematch': return invoices.rematch(db,int(data.get('id',0)),resolve_key)
-            if path=='/api/invoices/link': return invoices.link(db,int(data.get('line_id',0)),data.get('code'),resolve_key)
+            if path=='/api/invoices/link': return invoices.link(db,int(data.get('line_id',0)),data.get('code'),resolve_key,data.get('remember',False))
+            if path=='/api/invoices/forget-memory': return invoices.forget_memory(db,int(data.get('line_id',0)))
             if path=='/api/invoices/price': return invoices.apply_price(db,int(data.get('line_id',0)),data.get('markup'),data.get('step'),data.get('sale_vat'))
             if path in ('/api/pricing/policy','/api/pricing/save'):
                 key=None
@@ -401,6 +402,9 @@ def billingo_api(path,data):
                 with LOCK, closing(connect()) as db:
                     row=db.execute('SELECT invoice_id FROM billingo_imports WHERE organization_id=? AND spending_id=?',(p['organization_id'],p['id'])).fetchone()
                     p['local_invoice_id']=row[0] if row else None
+                    identity=(p['organization_id'],p['partner_id']) if p.get('partner_id') else None
+                    p['can_remember']=identity is not None
+                    for line in p['rows']: line['memory_suggestion']=invoices.memory_suggestion(db,identity,line['name']) if line['eligible'] else None
                 return 200,p
             if data.get('fingerprint')!=p['fingerprint']: return 409,{'error':'A számla megváltozott. Kérj új előnézetet.'}
             with LOCK, closing(connect()) as db, db:
@@ -431,7 +435,7 @@ class Handler(BaseHTTPRequestHandler):
             self.send_response(status);self.send_header('Content-Type','text/html; charset=utf-8');self.send_header('Cache-Control','no-store');self.end_headers();self.wfile.write((page if status==200 else markup.escape(page)).encode());return
         elif parsed.path in ('/api/invoices','/api/invoices/view','/api/prices/history','/api/pricing/policy'): status,data=invoice_api(parsed.path,{k:v[0] for k,v in parse_qs(parsed.query).items()})
         elif parsed.path in ('/api/billingo/status','/api/billingo/list','/api/billingo/preview'): status,data=billingo_api(parsed.path,{k:v[0] for k,v in parse_qs(parsed.query).items()})
-        elif parsed.path=='/health': status,data=200,{'status':'ok','version':'6.1.0','mode':'catalogue-receiving-labels-invoices','provider':'EAN-DB'}
+        elif parsed.path=='/health': status,data=200,{'status':'ok','version':'6.2.0','mode':'catalogue-receiving-labels-invoices','provider':'EAN-DB'}
         else: status,data=404,{'error':'Not found'}
         self.send_json(status,data)
 
@@ -440,7 +444,7 @@ class Handler(BaseHTTPRequestHandler):
 
     def do_POST(self):
         path=urlsplit(self.path).path
-        if path not in ('/api/catalogue/name','/api/catalogue/create','/api/catalogue/details','/api/catalogue/alias','/api/receive','/api/undo','/api/labels/queue','/api/labels/finish','/api/invoices/import','/api/invoices/rematch','/api/invoices/link','/api/invoices/price','/api/pricing/save','/api/invoices/nav-preview','/api/billingo/import'):
+        if path not in ('/api/catalogue/name','/api/catalogue/create','/api/catalogue/details','/api/catalogue/alias','/api/receive','/api/undo','/api/labels/queue','/api/labels/finish','/api/invoices/import','/api/invoices/rematch','/api/invoices/link','/api/invoices/price','/api/pricing/save','/api/invoices/nav-preview','/api/billingo/import','/api/invoices/forget-memory'):
             return self.send_json(404,{'error':'Not found'})
         if self.headers.get_content_type()!='application/json':
             return self.send_json(415,{'error':'JSON required'})
@@ -471,7 +475,7 @@ if __name__=='__main__':
 
     host=os.environ.get('STOCKDESK_HOST','127.0.0.1'); port=int(os.environ.get('STOCKDESK_PORT','18787'))
     server=ThreadingHTTPServer((host,port),Handler)
-    print(f'StockDesk M6.1: http://{host}:{port}',flush=True)
+    print(f'StockDesk M6.2: http://{host}:{port}',flush=True)
     try:
         server.serve_forever()
     except KeyboardInterrupt:

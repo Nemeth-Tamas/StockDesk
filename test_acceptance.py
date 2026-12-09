@@ -30,7 +30,7 @@ class Acceptance(unittest.TestCase):
             def check(label,condition):
                 self.assertTrue(condition,label);print('PASS '+label,flush=True)
             try:
-                check('UI and health',call('/')[0]==200 and call('/health')[1]['version']=='6.1.0')
+                check('UI and health',call('/')[0]==200 and call('/health')[1]['version']=='6.2.0')
                 status,p=call('/api/lookup?gtin='+code);sku=p['sku']
                 check('Live lookup',status==200 and p['source']=='live' and p['quantity']==0)
                 check('Canonical cache hit',call('/api/lookup?gtin=0'+code)[1]['source']=='cache' and provider.call_count==1)
@@ -101,6 +101,18 @@ class Acceptance(unittest.TestCase):
                     check('Billingo explicit import',s==201 and p['matched']==1)
                     check('Billingo import replay',call('/api/billingo/import',body)[0]==200)
                     check('Billingo import leaves stock unchanged',call('/api/invoices/view?id='+str(p['id']))[1]['received']==0)
+                import copy
+                detail=copy.deepcopy(DETAIL);detail['id']=124;detail['invoice_number']='B-MEM';detail['partner']['id']=17
+                with patch('billingo.get_json',return_value=detail):
+                    s,p=call('/api/billingo/preview?id=124')
+                    check('Stable supplier identity',s==200 and p['can_remember'])
+                    body={'id':124,'fingerprint':p['fingerprint'],'selection':[{'position':1,'code':sku,'remember':True}]}
+                    s,p=call('/api/billingo/import',body)
+                    check('Explicit supplier memory',s==201 and p['lines'][0]['memory_suggestion']['sku']==sku)
+                detail['id']=125;detail['invoice_number']='B-NEXT'
+                with patch('billingo.get_json',return_value=detail):
+                    s,p=call('/api/billingo/preview?id=125')
+                    check('Next invoice suggests remembered product',s==200 and p['rows'][0]['memory_suggestion']['sku']==sku)
                 check('Only one mocked external lookup',provider.call_count==1)
             finally: server.shutdown();server.server_close();thread.join(timeout=5)
 
