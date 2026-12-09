@@ -2,8 +2,7 @@
 import io,json,os,tempfile,threading,unittest,uuid
 from pathlib import Path
 from unittest.mock import patch
-from urllib.request import urlopen,Request
-from urllib.error import HTTPError
+from http.client import HTTPConnection
 from http.server import ThreadingHTTPServer
 import app
 
@@ -14,14 +13,20 @@ class Acceptance(unittest.TestCase):
         with tempfile.TemporaryDirectory() as tmp, patch.dict(os.environ,{'STOCKDESK_DB':str(Path(tmp)/'test.sqlite3'),'EANDB_API_TOKEN':'mock'},clear=True),patch('app.urlopen',side_effect=lambda *a,**kw:io.BytesIO(json.dumps(payload).encode())) as provider:
             server=ThreadingHTTPServer(('127.0.0.1',0),app.Handler)
             thread=threading.Thread(target=server.serve_forever,daemon=True);thread.start()
-            base='http://127.0.0.1:'+str(server.server_port)
             def call(path,data=None):
-                req=Request(base+path,data=None if data is None else json.dumps(data).encode(),headers={'Content-Type':'application/json'})
+                # The acceptance server is plain loopback HTTP. Avoid urllib's
+                # global opener, which initializes TLS and proxy handlers even
+                # for HTTP requests on Windows CI.
+                conn=HTTPConnection('127.0.0.1',server.server_port,timeout=10)
                 try:
-                    with urlopen(req,timeout=5) as r:
-                        raw=r.read().decode();return r.status,json.loads(raw) if r.headers.get_content_type()=='application/json' else raw
-                except HTTPError as e:
-                    with e: return e.code,json.loads(e.read())
+                    conn.request('GET' if data is None else 'POST',path,
+                                 body=None if data is None else json.dumps(data).encode('utf-8'),
+                                 headers={'Content-Type':'application/json'})
+                    with conn.getresponse() as r:
+                        raw=r.read().decode('utf-8')
+                        return r.status,json.loads(raw) if r.headers.get_content_type()=='application/json' else raw
+                finally:
+                    conn.close()
             def check(label,condition):
                 self.assertTrue(condition,label);print('PASS '+label,flush=True)
             try:
