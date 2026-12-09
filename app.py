@@ -10,6 +10,7 @@ import uuid
 import html as markup
 from labels import label_html
 import invoices
+import nav_xml
 
 ORIGIN = 'https://ean-db.com/api/v2/product/'
 PAGE = Path(__file__).with_name('index.html')
@@ -20,7 +21,7 @@ def load_env(path=None):
     """Read local configuration; explicitly set environment variables win."""
     path = Path(path) if path is not None else Path(__file__).with_name('.env')
     if not path.exists(): return
-    allowed = {'EANDB_API_TOKEN','STOCKDESK_PORT','STOCKDESK_HOST','STOCKDESK_DB'}
+    allowed = {'EANDB_API_TOKEN','STOCKDESK_PORT','STOCKDESK_HOST','STOCKDESK_DB','BILLINGO_API_KEY'}
     for line in path.read_text(encoding='utf-8-sig').splitlines():
         line = line.strip()
         if not line or line.startswith('#') or '=' not in line: continue
@@ -403,7 +404,7 @@ class Handler(BaseHTTPRequestHandler):
             except (KeyError,ValueError,IndexError): status,page=400,'Érvénytelen címke.'
             self.send_response(status);self.send_header('Content-Type','text/html; charset=utf-8');self.send_header('Cache-Control','no-store');self.end_headers();self.wfile.write((page if status==200 else markup.escape(page)).encode());return
         elif parsed.path in ('/api/invoices','/api/invoices/view','/api/prices/history','/api/pricing/policy'): status,data=invoice_api(parsed.path,{k:v[0] for k,v in parse_qs(parsed.query).items()})
-        elif parsed.path=='/health': status,data=200,{'status':'ok','version':'5.0.0','mode':'catalogue-receiving-labels-invoices','provider':'EAN-DB'}
+        elif parsed.path=='/health': status,data=200,{'status':'ok','version':'6.0.0','mode':'catalogue-receiving-labels-invoices','provider':'EAN-DB'}
         else: status,data=404,{'error':'Not found'}
         self.send_json(status,data)
 
@@ -412,18 +413,21 @@ class Handler(BaseHTTPRequestHandler):
 
     def do_POST(self):
         path=urlsplit(self.path).path
-        if path not in ('/api/catalogue/name','/api/catalogue/create','/api/catalogue/details','/api/catalogue/alias','/api/receive','/api/undo','/api/labels/queue','/api/labels/finish','/api/invoices/import','/api/invoices/rematch','/api/invoices/link','/api/invoices/price','/api/pricing/save'):
+        if path not in ('/api/catalogue/name','/api/catalogue/create','/api/catalogue/details','/api/catalogue/alias','/api/receive','/api/undo','/api/labels/queue','/api/labels/finish','/api/invoices/import','/api/invoices/rematch','/api/invoices/link','/api/invoices/price','/api/pricing/save','/api/invoices/nav-preview'):
             return self.send_json(404,{'error':'Not found'})
         if self.headers.get_content_type()!='application/json':
             return self.send_json(415,{'error':'JSON required'})
         try:
             length=int(self.headers.get('Content-Length','0'))
-            if not 0<length<=(2100000 if path=='/api/invoices/import' else 4096): raise ValueError()
+            if not 0<length<=(2100000 if path in ('/api/invoices/import','/api/invoices/nav-preview') else 4096): raise ValueError()
             data=json.loads(self.rfile.read(length))
             if not isinstance(data,dict): raise ValueError()
         except (ValueError,TypeError):
             return self.send_json(400,{'error':'Invalid request'})
-        if path=='/api/catalogue/name': status,p=save_name(data.get('gtin'),data.get('name_hu'))
+        if path=='/api/invoices/nav-preview':
+            try: status,p=200,nav_xml.preview(data.get('xml'))
+            except ValueError as e: status,p=400,{'error':str(e)}
+        elif path=='/api/catalogue/name': status,p=save_name(data.get('gtin'),data.get('name_hu'))
         elif path=='/api/catalogue/create': status,p=create_product(data.get('gtin'),data.get('name_hu'),data.get('brand',''))
         elif path=='/api/receive': status,p=receive(data.get('code'),data.get('event_id'),data.get('invoice_id'))
         elif path=='/api/undo': status,p=undo_movement(data.get('movement_id'))
@@ -439,7 +443,7 @@ if __name__=='__main__':
 
     host=os.environ.get('STOCKDESK_HOST','127.0.0.1'); port=int(os.environ.get('STOCKDESK_PORT','18787'))
     server=ThreadingHTTPServer((host,port),Handler)
-    print(f'StockDesk M5.0: http://{host}:{port}',flush=True)
+    print(f'StockDesk M6.0: http://{host}:{port}',flush=True)
     try:
         server.serve_forever()
     except KeyboardInterrupt:

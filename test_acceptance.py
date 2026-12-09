@@ -30,7 +30,7 @@ class Acceptance(unittest.TestCase):
             def check(label,condition):
                 self.assertTrue(condition,label);print('PASS '+label,flush=True)
             try:
-                check('UI and health',call('/')[0]==200 and call('/health')[1]['version']=='5.0.0')
+                check('UI and health',call('/')[0]==200 and call('/health')[1]['version']=='6.0.0')
                 status,p=call('/api/lookup?gtin='+code);sku=p['sku']
                 check('Live lookup',status==200 and p['source']=='live' and p['quantity']==0)
                 check('Canonical cache hit',call('/api/lookup?gtin=0'+code)[1]['source']=='cache' and provider.call_count==1)
@@ -86,6 +86,12 @@ class Acceptance(unittest.TestCase):
                 s,p=call('/api/receive',{'code':sku,'event_id':str(uuid.uuid4()),'invoice_id':auto_id})
                 check('Automatic price and receipt transaction',s==201 and p['allocation']['approved_gross_huf']==2930 and p['price']['source']=='automatic' and p['price']['vat_percent']=='0' and p['price']['sale_vat_percent']=='27')
                 check('Automatic price once per invoice line',call('/api/receive',{'code':sku,'event_id':str(uuid.uuid4()),'invoice_id':auto_id})[0]==201 and len(call('/api/prices/history?code='+sku)[1]['items'])==2)
+                xml=(Path(__file__).parent/'examples'/'nav-test.xml').read_text(encoding='utf-8')
+                before=len(call('/api/invoices')[1]['items'])
+                s,p=call('/api/invoices/nav-preview',{'xml':xml})
+                check('NAV XML preview',s==200 and p['rows'][0]['net_unit_huf']=='1000' and p['rows'][0]['quantity']==3)
+                check('NAV preview makes no invoice writes',len(call('/api/invoices')[1]['items'])==before)
+                check('NAV explicit import',call('/api/invoices/import',p)[0]==201)
                 check('Only one mocked external lookup',provider.call_count==1)
             finally: server.shutdown();server.server_close();thread.join(timeout=5)
 

@@ -1,4 +1,4 @@
-# StockDesk M5.0 — Automatic pricing policies
+# StockDesk M6.0 — Native invoice preview and Billingo capability probe
 
 Scanner-first inventory project. Current milestone: editable catalogue and stock receiving.
 
@@ -61,3 +61,9 @@ Import and review an invoice, then select it in the scanner panel and enter Bev�
 ## M5.0 automatic pricing
 
 Global policy defaults to disabled, 15% markup, 27% selling VAT, and 1 HUF upward rounding. Configure actual business rules before enabling. Product overrides can independently enable or disable automation, specify markup, selling VAT and rounding, or reset to global. Purchase VAT is retained separately; sales VAT is explicitly configurable. First successful invoice-linked receipt on an unpriced line approves its price in the same transaction when effective automation is enabled. Existing approved prices are never silently overwritten; older invoice dates cannot automatically replace prices from newer invoices. Manual approval is still available and can explicitly price older invoices; legacy approvals preserve original semantics. General receipts do not auto-price. Undo restores stock and invoice capacity but retains price approval/history. Same-day approvals follow receipt order. Changing a policy applies only to future unpriced lines; no retroactive revaluation. No automatic tax classification or landed-cost calculation. Run full suite; no live credits used.
+
+## M6.0 NAV XML preview and Billingo probe
+
+The official NAV 3.0 schema is at https://github.com/nav-gov-hu/Online-Invoice/tree/master/src/schemas/nav/gov/hu/OSA . Upload a UTF-8 InvoiceData XML via the invoice import preview; inspect customer/supplier, rows, skipped services and suggested supplier codes, enter verified matching codes and explicitly import the generated CSV. Current subset is normal HUF invoices, non-merged product rows with positive integer PIECE quantities and percentage VAT. Effective net unit cost is the line net amount divided by quantity, not pre-discount unitPrice. Reject modifications, special VAT, unsupported units, nonrepresentable unit cost and DTDs. No full schema validation; missing nature is warned. Service/other lines are excluded and not allocated to product costs. Supplier codes are not presumed globally unique; matching columns initially blank. The synthetic examples/nav-test.xml is a minimal parser fixture, not a valid complete NAV submission. No direct NAV API authentication yet. Check original invoice and recipient before import.
+
+Billingo probe: use a V3 read-only API key if available; optionally set BILLINGO_API_KEY in private .env or enter it at the prompt. Run `python billingo_probe.py`, type YES. At most two GETs to /spendings and /spendings/{id}; prints field shapes only, no values or raw errors. Based on documented spending models, product lines are not confirmed; the probe does not import expenses, change Billingo or stock. No credentials in Git. Automated tests mock the probe; never make real requests.
