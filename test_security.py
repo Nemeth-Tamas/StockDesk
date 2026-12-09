@@ -38,6 +38,19 @@ class SecurityTests(unittest.TestCase):
             self.assertEqual(self.call(path)[0],401)
         self.assertEqual(self.call('/api/receive',{})[0],401)
         self.assertEqual(self.call('/health')[0],200)
+    def test_rejected_post_body_is_drained(self):
+        for size in (1,1000,3900):
+            s,b,h=self.call('/api/receive',{'padding':'x'*size})
+            self.assertEqual(s,401);self.assertEqual(int(h['Content-Length']),len(b.encode('utf-8')))
+        c=self.login()
+        s,b,h=self.call('/api/session/logout',{'padding':'x'*1000},c,{'Origin':'https://evil.invalid'})
+        self.assertEqual(s,403);self.assertEqual(int(h['Content-Length']),len(b.encode('utf-8')))
+        self.assertEqual(self.call('/api/catalogue',cookie=c)[0],200)
+    def test_wrong_content_type_rejected_without_reset(self):
+        c=self.login()
+        s,b,h=self.call('/api/receive',{'padding':'x'*1000},c,{'Content-Type':'text/plain'})
+        self.assertEqual(s,415)
+        self.assertEqual(int(h['Content-Length']),len(b.encode('utf-8')))
     def test_login_logout(self):
         cookie=self.login()
         self.assertIn('StockDesk',self.call('/',cookie=cookie)[1])

@@ -607,26 +607,43 @@ class Handler(BaseHTTPRequestHandler):
             self.send_response(status);self.send_header('Content-Type','text/html; charset=utf-8');self.send_header('Cache-Control','no-store');self.end_headers();self.wfile.write((page if status==200 else markup.escape(page)).encode());return
         elif parsed.path in ('/api/invoices','/api/invoices/view','/api/prices/history','/api/pricing/policy'): status,data=invoice_api(parsed.path,{k:v[0] for k,v in parse_qs(parsed.query).items()})
         elif parsed.path in ('/api/billingo/status','/api/billingo/list','/api/billingo/preview'): status,data=billingo_api(parsed.path,{k:v[0] for k,v in parse_qs(parsed.query).items()})
-        elif parsed.path=='/health': status,data=200,{'status':'ok','version':'8.0.0','mode':'catalogue-receiving-labels-invoices','provider':'EAN-DB'}
+        elif parsed.path=='/health': status,data=200,{'status':'ok','version':'8.0.1','mode':'catalogue-receiving-labels-invoices','provider':'EAN-DB'}
         else: status,data=404,{'error':'Not found'}
         self.send_json(status,data)
 
     def send_json(self,status,data,cookie=None):
+        body=json.dumps(data,ensure_ascii=False).encode('utf-8')
         self.send_response(status); self.send_header('Content-Type','application/json; charset=utf-8'); self.send_header('Cache-Control','no-store')
+        self.send_header('Content-Length',str(len(body)))
         if cookie is not None: self.send_header('Set-Cookie',cookie)
-        self.end_headers(); self.wfile.write(json.dumps(data,ensure_ascii=False).encode())
+        self.end_headers(); self.wfile.write(body)
 
     def do_POST(self):
         path=urlsplit(self.path).path
+        # Drain only a bounded, well-framed body before rejecting access.
+        # Closing a TCP socket with unread POST data can reset the response
+        # on Windows. Do not decode JSON or dispatch until guard succeeds.
+        limit=2100000 if path in ('/api/invoices/import','/api/invoices/nav-preview','/api/billingo/import','/api/opening/preview','/api/opening/commit') else 4096
+        lengths=self.headers.get_all('Content-Length') or []
+        if self.headers.get_all('Transfer-Encoding') or len(lengths)!=1 or not re.fullmatch(r'[0-9]{1,10}',lengths[0]):
+            return self.send_json(400,{'error':'Invalid request framing'})
+        length=int(lengths[0])
+        if length>limit: return self.send_json(413,{'error':'Request too large'})
+        self.connection.settimeout(10)
+        try:
+            raw=self.rfile.read(length)
+        except (TimeoutError,OSError):
+            self.close_connection=True
+            return
+        if len(raw)!=length: return self.send_json(400,{'error':'Incomplete request'})
         if not self.guard('POST',path): return
         if path not in ('/api/session/login','/api/session/logout','/api/catalogue/name','/api/catalogue/create','/api/catalogue/details','/api/catalogue/alias','/api/receive','/api/undo','/api/labels/queue','/api/labels/finish','/api/invoices/import','/api/invoices/rematch','/api/invoices/link','/api/invoices/price','/api/pricing/save','/api/invoices/nav-preview','/api/billingo/import','/api/invoices/forget-memory','/api/sell','/api/sales/return','/api/counts/preview','/api/counts/commit','/api/opening/preview','/api/opening/commit'):
             return self.send_json(404,{'error':'Not found'})
         if self.headers.get_content_type()!='application/json':
             return self.send_json(415,{'error':'JSON required'})
         try:
-            length=int(self.headers.get('Content-Length','0'))
-            if not 0<length<=(2100000 if path in ('/api/invoices/import','/api/invoices/nav-preview','/api/billingo/import','/api/opening/preview','/api/opening/commit') else 4096): raise ValueError()
-            data=json.loads(self.rfile.read(length))
+            if not raw: raise ValueError()
+            data=json.loads(raw)
             if not isinstance(data,dict): raise ValueError()
         except (ValueError,TypeError):
             return self.send_json(400,{'error':'Invalid request'})
@@ -666,7 +683,7 @@ if __name__=='__main__':
     except ValueError as e: raise SystemExit('StockDesk startup refused: '+str(e))
     server=ThreadingHTTPServer((host,port),Handler)
     server.security=cfg
-    print(f'StockDesk M8.0: {cfg.origin} (authentication {"enabled" if cfg.enabled else "local development only"})',flush=True)
+    print(f'StockDesk M8.0.1: {cfg.origin} (authentication {"enabled" if cfg.enabled else "local development only"})',flush=True)
     try:
         server.serve_forever()
     except KeyboardInterrupt:
