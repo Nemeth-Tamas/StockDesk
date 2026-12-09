@@ -30,7 +30,7 @@ class Acceptance(unittest.TestCase):
             def check(label,condition):
                 self.assertTrue(condition,label);print('PASS '+label,flush=True)
             try:
-                check('UI and health',call('/')[0]==200 and call('/health')[1]['version']=='7.0.0')
+                check('UI and health',call('/')[0]==200 and call('/health')[1]['version']=='7.1.0')
                 status,p=call('/api/lookup?gtin='+code);sku=p['sku']
                 check('Live lookup',status==200 and p['source']=='live' and p['quantity']==0)
                 check('Canonical cache hit',call('/api/lookup?gtin=0'+code)[1]['source']=='cache' and provider.call_count==1)
@@ -124,6 +124,12 @@ class Acceptance(unittest.TestCase):
                 check('Return restores original unit',call('/api/sales/return',{'sale_id':sid})[1]['quantity']==before)
                 check('Return replay safe',call('/api/sales/return',{'sale_id':sid})[1]['quantity']==before)
                 check('Sale history retained',call('/api/sales')[1]['items'][0]['returned'])
+                s,p=call('/api/counts/preview',{'code':sku,'counted':before+2})
+                check('Count preview has no stock effect',s==200 and p['difference']==2 and call('/api/lookup?gtin='+sku)[1]['quantity']==before)
+                body={'code':sku,'counted':before+2,'snapshot':p['snapshot'],'reason':'Teszt leltár','event_id':str(uuid.uuid4())}
+                check('Count adjustment',call('/api/counts/commit',body)[0]==201)
+                check('Count replay safe',call('/api/counts/commit',body)[0]==200 and call('/api/lookup?gtin='+sku)[1]['quantity']==before+2)
+                check('Inventory CSV export',call('/export/inventory.csv')[0]==200 and sku in call('/export/inventory.csv')[1])
                 check('Only one mocked external lookup',provider.call_count==1)
             finally: server.shutdown();server.server_close();thread.join(timeout=5)
 

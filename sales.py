@@ -24,7 +24,8 @@ def receipt_sold(db,mid):
 def available_sql():
     return """FROM movements m LEFT JOIN receipt_allocations a ON a.movement_id=m.id
         WHERE m.delta=1 AND NOT EXISTS(SELECT 1 FROM movements r WHERE r.reversal_of=m.id)
-        AND NOT EXISTS(SELECT 1 FROM active_sales s WHERE s.receipt_id=m.id)"""
+        AND NOT EXISTS(SELECT 1 FROM active_sales s WHERE s.receipt_id=m.id)
+        AND NOT EXISTS(SELECT 1 FROM count_losses l WHERE l.receipt_id=m.id)"""
 
 def next_receipt(db,key):
     return db.execute('SELECT m.id,a.net_unit '+available_sql()+' AND m.gtin_key=? ORDER BY m.id LIMIT 1',(key,)).fetchone()
