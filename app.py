@@ -126,6 +126,7 @@ def lookup(code):
                 except HTTPError as e:
                     try: error=json.load(e)
                     except (ValueError,OSError): error={}
+                    finally: e.close()
                     desc=(error.get('error') or {}).get('description','') if isinstance(error,dict) and isinstance(error.get('error'),dict) else ''
                     # Never echo credentials, even if an upstream error contains them.
                     desc=str(desc).replace(token,'[redacted]')
@@ -153,11 +154,13 @@ class Handler(BaseHTTPRequestHandler):
         parsed=urlsplit(self.path)
         if parsed.path=='/':
             self.send_response(200); self.send_header('Content-Type','text/html; charset=utf-8'); self.send_header('Cache-Control','no-store'); self.end_headers(); self.wfile.write(PAGE.read_bytes()); return
+        if parsed.path=='/favicon.ico':
+            self.send_response(204); self.end_headers(); return
         if parsed.path=='/api/lookup':
             code=parse_qs(parsed.query).get('gtin',[''])[0].strip()
             status,data=lookup(code)
         elif parsed.path=='/api/catalogue': status,data=catalogue_search(parse_qs(parsed.query).get('q',[''])[0])
-        elif parsed.path=='/health': status,data=200,{'status':'ok','version':'1.1.0','mode':'catalogue-only','provider':'EAN-DB'}
+        elif parsed.path=='/health': status,data=200,{'status':'ok','version':'1.1.1','mode':'catalogue-only','provider':'EAN-DB'}
         else: status,data=404,{'error':'Not found'}
         self.send_json(status,data)
 
@@ -184,5 +187,10 @@ if __name__=='__main__':
 
     host=os.environ.get('STOCKDESK_HOST','127.0.0.1'); port=int(os.environ.get('STOCKDESK_PORT','18787'))
     server=ThreadingHTTPServer((host,port),Handler)
-    print(f'StockDesk M1.1: http://{host}:{port}',flush=True)
-    server.serve_forever()
+    print(f'StockDesk M1.1.1: http://{host}:{port}',flush=True)
+    try:
+        server.serve_forever()
+    except KeyboardInterrupt:
+        print('\nStockDesk stopped.',flush=True)
+    finally:
+        server.server_close()

@@ -3,6 +3,7 @@ from unittest.mock import patch
 from urllib.error import HTTPError,URLError
 from concurrent.futures import ThreadPoolExecutor
 from pathlib import Path
+from contextlib import closing
 from app import lookup, valid_gtin, load_env, save_name, catalogue_search
 CODE='4710268250975'
 BODY={'balance':4999,'product':{'barcode':CODE,'titles':{'en':'Example mouse','hu':'Példa egér'},'manufacturer':{'titles':{'en':'Example'}},'categories':[{'id':'1','titles':{'en':'Mice'}}]}}
@@ -28,11 +29,13 @@ class Tests(unittest.TestCase):
     def test_not_found(self):
         err=HTTPError('https://ean-db.com',404,'Not found',{},response({'error':{'code':404}}))
         with patch('app.urlopen',side_effect=err): self.assertEqual(lookup(CODE)[0],404)
+        self.assertTrue(err.fp.closed)
         with patch('app.urlopen',return_value=response()): self.assertEqual(lookup(CODE)[0],200)
     def test_auth(self):
         err=HTTPError('https://ean-db.com',403,'Forbidden',{},response({'error':{'description':'JWT expired test-jwt'}}))
         with patch('app.urlopen',side_effect=err):
             s,p=lookup(CODE);self.assertEqual(s,403);self.assertNotIn('test-jwt',p['error']);self.assertIn('JWT expired',p['error'])
+        self.assertTrue(err.fp.closed)
     def test_missing_optional(self):
         with patch('app.urlopen',return_value=response({'product':{'barcode':CODE,'titles':{'fr':'Souris'},'manufacturer':None,'categories':None}})):
             s,p=lookup(CODE);self.assertEqual(s,200);self.assertEqual(p['title'],'Souris');self.assertIsNone(p['brand']);self.assertEqual(p['categories'],[])
@@ -65,7 +68,7 @@ class Tests(unittest.TestCase):
             self.assertEqual(catalogue_search('missing')[1]['count'],0)
     def test_old_cache_migration(self):
         import sqlite3
-        with sqlite3.connect(os.environ['STOCKDESK_DB']) as db:
+        with closing(sqlite3.connect(os.environ['STOCKDESK_DB'])) as db, db:
             db.execute('CREATE TABLE products (gtin_key TEXT PRIMARY KEY, payload TEXT NOT NULL, fetched_at TEXT DEFAULT CURRENT_TIMESTAMP)')
             db.execute('INSERT INTO products(gtin_key,payload) VALUES (?,?)',(CODE.zfill(14),json.dumps({'barcode':CODE,'title':'Genius Wired Mouse DX-110','brand':'Genius','provider':'EAN-DB','categories':[],'related_brands':[]})))
         with patch('app.urlopen') as req:
