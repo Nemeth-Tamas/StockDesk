@@ -99,3 +99,7 @@ M8.0.1 hotfix: bounded POST body reads precede authentication decisions to avoid
 ## M8.1 Docker packaging
 
 See [deployment guide](docs/DEPLOYMENT.md). Non-root container, private loopback port, named persistent volume, read-only production configuration and root filesystem, container health check, and Linux Docker CI smoke test for authentication and stock/label persistence across recreation. No real deployment or TLS/browser verification yet. Do not expose the backend directly. The container job uses only synthetic data and destroys only its own ephemeral CI volume.
+
+## M8.2 verified backup/recovery
+
+See [backup and recovery](docs/BACKUP.md) for online snapshots, integrity verification, offline restoration and daily cron example. Docker has a distinct backup volume. A cooperative database lock guards server startup and offline restore; external writers must also be stopped. No scheduler is installed automatically; no off-host copy, encryption or pruning yet. Tests include live WAL snapshot and restoration of stock and labels.

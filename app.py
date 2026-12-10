@@ -17,6 +17,7 @@ import counts
 import opening
 import reports
 import security
+from db_lock import database_lock
 
 ORIGIN = 'https://ean-db.com/api/v2/product/'
 PAGE = Path(__file__).with_name('index.html')
@@ -541,6 +542,10 @@ def billingo_api(path,data):
     except (sqlite3.Error,OSError): return 500,{'error':'Billingo művelet sikertelen.'}
 
 class Handler(BaseHTTPRequestHandler):
+    def setup(self):
+        self.request.settimeout(15)
+        super().setup()
+
     def config(self):
         # Main constructs a validated configuration before accepting requests.
         # Test servers without a configuration are restricted to loopback.
@@ -607,7 +612,7 @@ class Handler(BaseHTTPRequestHandler):
             self.send_response(status);self.send_header('Content-Type','text/html; charset=utf-8');self.send_header('Cache-Control','no-store');self.end_headers();self.wfile.write((page if status==200 else markup.escape(page)).encode());return
         elif parsed.path in ('/api/invoices','/api/invoices/view','/api/prices/history','/api/pricing/policy'): status,data=invoice_api(parsed.path,{k:v[0] for k,v in parse_qs(parsed.query).items()})
         elif parsed.path in ('/api/billingo/status','/api/billingo/list','/api/billingo/preview'): status,data=billingo_api(parsed.path,{k:v[0] for k,v in parse_qs(parsed.query).items()})
-        elif parsed.path=='/health': status,data=200,{'status':'ok','version':'8.1.0','mode':'catalogue-receiving-labels-invoices','provider':'EAN-DB'}
+        elif parsed.path=='/health': status,data=200,{'status':'ok','version':'8.2.0','mode':'catalogue-receiving-labels-invoices','provider':'EAN-DB'}
         else: status,data=404,{'error':'Not found'}
         self.send_json(status,data)
 
@@ -681,12 +686,18 @@ if __name__=='__main__':
         if not 1<=port<=65535: raise ValueError('Invalid port.')
         cfg=security.Config(host,port)
     except ValueError as e: raise SystemExit('StockDesk startup refused: '+str(e))
-    server=ThreadingHTTPServer((host,port),Handler)
-    server.security=cfg
-    print(f'StockDesk M8.1: {cfg.origin} (authentication {"enabled" if cfg.enabled else "local development only"})',flush=True)
     try:
-        server.serve_forever()
-    except KeyboardInterrupt:
-        print('\nStockDesk stopped.',flush=True)
-    finally:
-        server.server_close()
+        with database_lock(os.environ.get('STOCKDESK_DB',str(DB))):
+            # Initialize before advertising readiness or taking a first backup.
+            with closing(connect()): pass
+            server=ThreadingHTTPServer((host,port),Handler)
+            server.daemon_threads=False
+            server.security=cfg
+            print(f'StockDesk M8.2: {cfg.origin} (authentication {"enabled" if cfg.enabled else "local development only"})',flush=True)
+            try:
+                server.serve_forever()
+            except KeyboardInterrupt:
+                print('\nStockDesk stopped.',flush=True)
+            finally:
+                server.server_close()
+    except RuntimeError as e: raise SystemExit(str(e))

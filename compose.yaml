@@ -7,6 +7,7 @@ services:
       - "127.0.0.1:18787:18787"
     volumes:
       - stockdesk_data:/data
+      - stockdesk_backups:/backups
       - type: bind
         source: ./.env.production
         target: /app/.env
@@ -24,3 +25,4 @@ services:
     stop_grace_period: 30s
 volumes:
   stockdesk_data:
+  stockdesk_backups:

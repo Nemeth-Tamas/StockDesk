@@ -27,7 +27,7 @@ def main():
         except (OSError,ValueError): pass
         time.sleep(1)
     else: raise RuntimeError('Container health failed')
-    check(call('/health')[1]['version']=='8.1.0','Container health')
+    check(call('/health')[1]['version']=='8.2.0','Container health')
     check(call('/api/catalogue')[0]==401,'Unauthenticated catalogue denied')
     check(call('/export/inventory.csv')[0]==401,'Unauthenticated export denied')
     status,_,headers=call('/api/session/login',{'password':PASSWORD})

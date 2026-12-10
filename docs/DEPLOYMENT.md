@@ -69,7 +69,6 @@ docker compose --env-file /dev/null up -d --build
 docker compose --env-file /dev/null ps
 ```
 
-Back up the live database before updates. Online SQLite backup/restore tooling
-is M8.2, not included yet. No multi-replica deployment; the app uses an
+Back up the live database before updates. See [backup and recovery](BACKUP.md) for M8.2. No multi-replica deployment; the app uses an
 in-memory session store and process-level serialization. A restart signs users
 out. Base image and dependency versions are not fully digest-pinned yet.

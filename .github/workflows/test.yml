@@ -35,6 +35,14 @@ jobs:
       - run: python tests_container_smoke.py seed
       - run: docker compose --env-file /dev/null up -d --force-recreate --wait --wait-timeout 90
       - run: python tests_container_smoke.py verify
+      - run: |
+          docker compose --env-file /dev/null exec -T stockdesk python backup.py create > /tmp/stockdesk-bundle
+          bundle=$(tail -n1 /tmp/stockdesk-bundle)
+          docker compose --env-file /dev/null exec -T stockdesk python backup.py verify "$bundle"
+          docker compose --env-file /dev/null stop stockdesk
+          docker compose --env-file /dev/null run --rm --no-deps stockdesk python backup.py restore "$bundle" --replace --confirm-offline
+          docker compose --env-file /dev/null up -d --wait --wait-timeout 90
+          python tests_container_smoke.py verify
       - if: failure()
         run: docker compose --env-file /dev/null logs --no-color
       - if: always()

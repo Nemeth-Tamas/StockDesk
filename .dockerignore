@@ -13,3 +13,5 @@
 !security.py
 !deployment_health.py
 !index.html
+!db_lock.py
+!backup.py
