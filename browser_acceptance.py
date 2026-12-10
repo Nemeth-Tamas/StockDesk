@@ -53,7 +53,8 @@ def main():
 
                 def stock(n):
                     expect(page.locator('#qty')).to_have_text(str(n) + ' db', timeout=10000)
-                    page.wait_for_function('!busy && !mutating && queue.length === 0')
+                    expect(page.locator('#product')).to_be_visible()
+                    expect(page.locator('#status')).to_have_class('ok')
 
                 scan()
                 stock(0)
@@ -77,7 +78,9 @@ def main():
                 nav('catalogue')
                 page.locator('#search').fill('Genius')
                 expect(page.locator('#catalogue .entry')).to_have_count(1, timeout=10000)
-                page.locator('#catalogue .entry button').click()
+                with page.expect_response(lambda r: '/api/lookup?' in r.url and r.request.method == 'GET') as looked_up:
+                    page.locator('#catalogue .entry button').click()
+                assert looked_up.value.ok
                 expect(page.locator('#view-scan')).to_be_visible()
                 expect(page.locator('#lookup-mode')).to_have_attribute('aria-pressed', 'true')
                 stock(2)
