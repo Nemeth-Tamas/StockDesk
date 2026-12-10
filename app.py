@@ -612,7 +612,7 @@ class Handler(BaseHTTPRequestHandler):
             self.send_response(status);self.send_header('Content-Type','text/html; charset=utf-8');self.send_header('Cache-Control','no-store');self.end_headers();self.wfile.write((page if status==200 else markup.escape(page)).encode());return
         elif parsed.path in ('/api/invoices','/api/invoices/view','/api/prices/history','/api/pricing/policy'): status,data=invoice_api(parsed.path,{k:v[0] for k,v in parse_qs(parsed.query).items()})
         elif parsed.path in ('/api/billingo/status','/api/billingo/list','/api/billingo/preview'): status,data=billingo_api(parsed.path,{k:v[0] for k,v in parse_qs(parsed.query).items()})
-        elif parsed.path=='/health': status,data=200,{'status':'ok','version':'8.2.0','mode':'catalogue-receiving-labels-invoices','provider':'EAN-DB'}
+        elif parsed.path=='/health': status,data=200,{'status':'ok','version':'8.2.1','mode':'catalogue-receiving-labels-invoices','provider':'EAN-DB'}
         else: status,data=404,{'error':'Not found'}
         self.send_json(status,data)
 
@@ -693,7 +693,7 @@ if __name__=='__main__':
             server=ThreadingHTTPServer((host,port),Handler)
             server.daemon_threads=False
             server.security=cfg
-            print(f'StockDesk M8.2: {cfg.origin} (authentication {"enabled" if cfg.enabled else "local development only"})',flush=True)
+            print(f'StockDesk M8.2.1: {cfg.origin} (authentication {"enabled" if cfg.enabled else "local development only"})',flush=True)
             try:
                 server.serve_forever()
             except KeyboardInterrupt:

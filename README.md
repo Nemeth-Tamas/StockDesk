@@ -103,3 +103,5 @@ See [deployment guide](docs/DEPLOYMENT.md). Non-root container, private loopback
 ## M8.2 verified backup/recovery
 
 See [backup and recovery](docs/BACKUP.md) for online snapshots, integrity verification, offline restoration and daily cron example. Docker has a distinct backup volume. A cooperative database lock guards server startup and offline restore; external writers must also be stopped. No scheduler is installed automatically; no off-host copy, encryption or pruning yet. Tests include live WAL snapshot and restoration of stock and labels.
+
+M8.2.1: Windows backup file flush requires a writable, non-truncating file descriptor. Keep fsync on both platforms; added tests for unchanged contents and no publication after a failed flush.

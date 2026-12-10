@@ -14,6 +14,18 @@ class BackupTests(unittest.TestCase):
         _,p=app.create_product('','Teszt');self.sku=p['sku']
         app.receive(self.sku,str(uuid.uuid4()))
     def make(self): return backup.create(self.db,self.root/'backups')
+    def test_sync_file_preserves_contents(self):
+        path=self.root/'flush-test.bin'
+        data=b'\x00StockDesk\xff'
+        path.write_bytes(data)
+        backup.sync_file(path)
+        self.assertEqual(path.read_bytes(),data)
+    def test_flush_failure_does_not_publish_backup(self):
+        before=backup.hash_file(self.db)
+        with patch('backup.os.fsync',side_effect=OSError('simulated flush failure')):
+            with self.assertRaises(OSError): self.make()
+        self.assertEqual(backup.hash_file(self.db),before)
+        self.assertEqual(list((self.root/'backups').iterdir()),[])
     def test_roundtrip(self):
         b=self.make();m=backup.verify(b)
         self.assertEqual(m['tables']['movements'],1)

@@ -16,3 +16,8 @@ __pycache__/
 .venv/
 venv/
 .pytest_cache/
+
+# Local advisory database locks
+*.sqlite.lock
+*.sqlite3.lock
+*.db.lock

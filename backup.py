@@ -29,7 +29,8 @@ def inspect(path):
         return {name:db.execute('SELECT COUNT(*) FROM '+name).fetchone()[0] for name in sorted(TABLES)}
 
 def sync_file(path):
-    with Path(path).open('rb') as f: os.fsync(f.fileno())
+    # Windows _commit requires a writable descriptor. r+b never truncates.
+    with Path(path).open('r+b') as f: os.fsync(f.fileno())
 
 def sync_dir(path):
     if os.name!='nt':
