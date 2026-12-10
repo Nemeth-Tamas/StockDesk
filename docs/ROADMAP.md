@@ -41,7 +41,24 @@ Minimize time spent receiving stock. In receiving mode, every intentional scan a
 - Remaining M7: Full stocktake sessions, advanced reports and fiscal integration.
 - M8.0: Single-operator password hash, expiring sessions, request origin and Host checks, private HTTPS proxy configuration guard. M8.0.1 Windows response fix: 106/106 local tests and both CI platforms green.
 - M8.1: Non-root Docker packaging, private port, persistent volume and container CI smoke tests. All three CI jobs passed; real HTTPS deployment verification pending.
-- M8.2: Verified online SQLite backup, offline restore and recovery CI; daily cron recipe. Linux and Docker passed; Windows failed six tests at read-only file fsync. M8.2.1 fixes the file handle mode and adds two regression tests; await CI.
+- M8.2: Verified online SQLite backup, offline restore and recovery CI; daily cron recipe. Linux and Docker passed; Windows failed six tests at read-only file fsync. M8.2.1 fixes the file handle mode and adds two regression tests; Windows, Ubuntu and Docker CI green (116 regression tests per OS).
 - Remaining M8: Off-host backup configuration, migration from existing software and production acceptance.
 
-Remaining M4/M5 work and M6–M8 are planned. No external lookup or translation credits should be spent by automated tests.
+## Revised delivery order (December 10, 2026)
+
+1. M10 UI redesign and real-browser acceptance before any staging deployment.
+2. Staging on echo1, including HTTPS, persistence and backup/recovery verification.
+3. Controlled live scanner, invoice and inventory workflow acceptance.
+4. M9 physical label printer integration after actual hardware confirmation.
+5. Fix live-test findings, migrate product master and opening stock, parallel operation and production acceptance.
+
+### M10 work in progress
+
+- M10.1: Desktop-first Hungarian application shell, sidebar, dashboard backed by existing API responses, shared receiving/sales scanner workspace, dedicated catalogue/invoice/label/count/report/settings workspaces. Existing backend APIs and element IDs preserved. Leaving the scanner workspace resets the active mode to lookup without altering queued events; sale mode requires explicit confirmation. Browser smoke job covers authentication, navigation, cached lookup, receiving, sale, safe mode transitions, CSV and logout. CI acceptance pending.
+- M10.2: Scanner-first receiving and sales UX; stable layout, queued/uncertain operations, safe retry, feedback and keyboard handling.
+- M10.3: Catalogue, invoice and pricing workspace refinement.
+- M10.4: Labels, counts, reports, settings and login styling.
+- M10.5: Expanded browser acceptance including provider mocks, invoice matching and pricing, labels, stocktake, retry and session expiry.
+- M10.6: Full regression and staging readiness.
+
+No external lookup or translation credits should be spent by automated tests. No production deployment until M10 and browser acceptance are green.
